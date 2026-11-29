@@ -37,9 +37,9 @@
 #include "sl_dlss.h"
 
 #ifdef SAN14_RELEASE
-#define LAYER_VERSION "v1.0 (S12-R6 정식판)"
+#define LAYER_VERSION "v1.0.1 (S13-R1 정식판)"
 #else
-#define LAYER_VERSION "S12-R6-20261129"
+#define LAYER_VERSION "S13-R1-20261129"
 #endif
 __attribute__((used)) static const char kMark[] = "SAN14DLSS-BODY-S12R6";
 
@@ -649,6 +649,14 @@ struct Proxy {
     DXGI_RGBA bg;
     std::vector<PrivData> *priv;
     void **seenVt;
+    // v1.0.1: 우리 아래에서 게임 화면판을 감싼 모드(계절 맵 예전 엔진 = 3DMigoto, 계절 맵 새 엔진)가 있으면
+    //  DX12 로 바꿀 때 그 감싼 화면판을 버리지 않고 숨은 창에 살려 두고, 게임이 넘길 때마다 그쪽 Present 를 대신 불러 줌
+    //  (그 모드는 Present 안에서 그 프레임 일 — 계절 맵은 '몇 월' 값 — 을 하므로, 버리면 땅이 통째로 안 그려져 바다만 보였음)
+    bool belowKeep;               // 감싼 모드가 살려 둘 대상인지
+    std::string below;            // 감싼 모듈 (없으면 빈칸)
+    IDXGISwapChain *keep;         // 숨은 창의 감싼 화면판
+    HWND keepWnd;
+    uint64_t keepPres, keepFail;
 };
 static SRWLOCK g_pxLock = SRWLOCK_INIT;
 struct PxLk { PxLk() { AcquireSRWLockExclusive(&g_pxLock); } ~PxLk() { ReleaseSRWLockExclusive(&g_pxLock); } };
@@ -765,6 +773,65 @@ static HRESULT CreateFake(Proxy *p) {
 }
 
 // A: 지금 방식 화면판을 원래 함수로 만듦
+// 화면판 객체의 함수표가 시스템 dxgi 밖에 있으면 누군가(아래 모드) 감싼 것
+static std::string BelowWrapper(IDXGISwapChain *sc, bool &keepIt) {
+    keepIt = false;
+    if (!sc) return "";
+    HMODULE m = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)*(void ***)sc, &m);
+    HMODULE sysDxgi = GetModuleHandleW((std::wstring(g_sysDir) + L"\\dxgi.dll").c_str());
+    if (!m || m == sysDxgi) return "";
+    wchar_t path[MAX_PATH] = {};
+    GetModuleFileNameW(m, path, MAX_PATH);
+    std::wstring dir(path);
+    size_t sl = dir.find_last_of(L"\\/");
+    dir = sl == std::wstring::npos ? L"" : dir.substr(0, sl);
+    bool migoto = !dir.empty() && GetFileAttributesW((dir + L"\\d3dx.ini").c_str()) != INVALID_FILE_ATTRIBUTES;
+    bool season = GetProcAddress(m, "SeasonGfx_Params") != nullptr;
+    keepIt = migoto || season;   // ReShade 같은 것은 살려 두면 숨은 창에 효과를 헛그려 일만 늘어 → 그대로 둠
+    return W2U(path) + (migoto ? " (3DMigoto — 계절 맵 예전 엔진 등)" : season ? " (계절 맵 새 엔진)" : " (살려 둘 대상 아님)");
+}
+static LRESULT CALLBACK KeepWndProc(HWND h, UINT m, WPARAM w, LPARAM l) { return DefWindowProcW(h, m, w, l); }
+// DX12 로 바꾼 뒤: 아래 모드가 감싼 화면판을 숨은 창에 하나 만들어 살려 둠 (게임 창은 DX12 가 씀)
+static void MakeKeep(Proxy *p) {
+    if (p->keep || !p->belowKeep) return;
+    static ATOM cls = 0;
+    if (!cls) {
+        WNDCLASSW wc = {};
+        wc.lpfnWndProc = KeepWndProc; wc.hInstance = g_self; wc.lpszClassName = L"SAN14DLSS_Keep";
+        cls = RegisterClassW(&wc);
+    }
+    HWND w = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"SAN14DLSS_Keep", L"", WS_POPUP, 0, 0, 16, 16, nullptr, nullptr, g_self, nullptr);
+    if (!w) { LOG("아래 모드 화면판 살려 두기 실패: 숨은 창 못 만듦 (오류 %lu)", GetLastError()); return; }
+    DXGI_SWAP_CHAIN_DESC d = p->desc;   // 크기·형식은 게임 것 그대로 (그 모드가 해상도로 판단하는 일이 있어서)
+    d.OutputWindow = w; d.Windowed = TRUE; d.SwapEffect = DXGI_SWAP_EFFECT_DISCARD; d.BufferCount = 1; d.Flags = 0;
+    d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; d.SampleDesc.Count = 1; d.SampleDesc.Quality = 0;
+    IDXGISwapChain *sc = nullptr;
+    HRESULT hr;
+    { Inside in; hr = ((PFN_CSC)g_hCSC.tramp)(p->fac, p->passedDev, &d, &sc); }
+    if (FAILED(hr) || !sc) { LOG("아래 모드 화면판 살려 두기 실패: 만들기 %s", HrStr(hr).c_str()); PostMessageW(w, WM_CLOSE, 0, 0); return; }
+    bool k = false;
+    std::string who = BelowWrapper(sc, k);
+    if (who.empty()) {   // 이번엔 아무도 안 감쌈 → 살려 둘 까닭 없음
+        sc->Release(); PostMessageW(w, WM_CLOSE, 0, 0);
+        LOG("아래 모드 화면판 살려 두기: 숨은 창 화면판은 감싸지지 않음 → 안 함");
+        return;
+    }
+    p->keep = sc; p->keepWnd = w;
+    LOG("아래 모드 화면판 살려 둠: 숨은 창 %ux%u, 감싼 모듈 %s → 게임이 넘길 때마다 그쪽 Present 를 대신 부름", d.BufferDesc.Width, d.BufferDesc.Height, who.c_str());
+}
+static void KeepPresent(Proxy *p) {
+    if (!p->keep) return;
+    HRESULT hr;
+    { Inside in; hr = p->keep->Present(0, 0); }
+    p->keepPres++;
+    if (FAILED(hr)) p->keepFail++;
+    if (p->keepPres <= 2 || (FAILED(hr) && p->keepFail <= 5)) LOG("아래 모드 화면판 Present %llu번째 → %s", (unsigned long long)p->keepPres, HrStr(hr).c_str());
+}
+static void DropKeep(Proxy *p) {
+    if (p->keep) { ULONG r = p->keep->Release(); p->keep = nullptr; LOG("아래 모드 화면판 놓음 (Present %llu번, 실패 %llu, 남은 참조 %lu)", (unsigned long long)p->keepPres, (unsigned long long)p->keepFail, r); }
+    if (p->keepWnd) { PostMessageW(p->keepWnd, WM_CLOSE, 0, 0); p->keepWnd = nullptr; }
+}
 static HRESULT CreateNative(Proxy *p) {
     DXGI_SWAP_CHAIN_DESC d = p->desc;
     IDXGISwapChain *sc = nullptr;
@@ -785,6 +852,12 @@ static HRESULT CreateNative(Proxy *p) {
     p->presFnA = (PFN_PRESENT)PickFn(sc, SC_Present, "Present(A)");
     static bool logged;
     if (!logged) { logged = true; LOG("지금 방식 화면판 Present: %s", ModOf((void *)p->presFnA).c_str()); }
+    {   // v1.0.1: 우리 아래에서 감쌌는지
+        bool k = false;
+        std::string who = BelowWrapper(sc, k);
+        if (who != p->below || k != p->belowKeep) LOG("게임 화면판을 우리 아래에서 감싼 모드: %s", who.empty() ? "없음" : who.c_str());
+        p->below = who; p->belowKeep = k;
+    }
     return S_OK;
 }
 static void DropNative(Proxy *p) {
@@ -974,6 +1047,7 @@ static bool SwitchToB(Proxy *p) {
     }
     p->mode = 1;
     if (fs) { p->real->SetFullscreenState(TRUE, nullptr); RealRebuffer(p, "전체 화면으로 시작"); }
+    MakeKeep(p);   // v1.0.1
     return true;
 }
 
@@ -1276,6 +1350,8 @@ static HRESULT PresentCore(Proxy *p, UINT sync, UINT flags) {
     HRESULT hr;
     double presUs = 0;
     int mode;
+    // v1.0.1: 아래 모드의 프레임 일 (계절 맵 예전 엔진의 '몇 월' 값 등) — 잠금 밖에서 (그 모드가 화면판 함수를 불러도 막히지 않게)
+    if (!(flags & DXGI_PRESENT_TEST) && p->mode == 1 && p->keep) KeepPresent(p);
     {
         PxLk l;
         if (flags & DXGI_PRESENT_TEST) {
@@ -1446,6 +1522,11 @@ static HRESULT STDMETHODCALLTYPE Px_ResizeBuffers(PX, UINT cnt, UINT w, UINT h, 
         if (SUCCEEDED(hr)) hr = h2;
         SrConfigure(p);
         HdrAfterResize(p);
+        if (p->keep && SUCCEEDED(hr)) {   // v1.0.1: 살려 둔 화면판도 게임 크기로 (그 모드가 해상도를 봄)
+            HRESULT hk;
+            { Inside in; hk = p->keep->ResizeBuffers(0, p->desc.BufferDesc.Width, p->desc.BufferDesc.Height, DXGI_FORMAT_UNKNOWN, 0); }
+            LOG("아래 모드 화면판 크기 맞춤 %ux%u → %s", p->desc.BufferDesc.Width, p->desc.BufferDesc.Height, HrStr(hk).c_str());
+        }
     } else {
         SafeRel(p->natBuf);
         DropFake(p);
@@ -1627,6 +1708,7 @@ static void DestroyProxy(Proxy *p) {
             FgPause("대리 화면판 없앰");
             DropRealBuffers(p);
             ReleaseSwapRefs(p);
+            DropKeep(p);   // v1.0.1
             if (g_hdr.active) LOG("HDR: 화면판을 없애서 꺼짐 표시 (새 화면판에서 다시 켬)");
             g_hdr.active = false; g_hdr.hudFrameOk = false; g_hdr.sdrFmt = DXGI_FORMAT_UNKNOWN; g_hdr.copyFrame = 0; g_rh.frame = 0;
         } else {
