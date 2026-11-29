@@ -37,9 +37,9 @@
 #include "sl_dlss.h"
 
 #ifdef SAN14_RELEASE
-#define LAYER_VERSION "v1.0.1 (S13-R1 정식판)"
+#define LAYER_VERSION "v1.0.2 (S13-R2 정식판)"
 #else
-#define LAYER_VERSION "S13-R1-20261129"
+#define LAYER_VERSION "S13-R2-20261129"
 #endif
 __attribute__((used)) static const char kMark[] = "SAN14DLSS-BODY-S12R6";
 
@@ -218,6 +218,132 @@ static LONG CALLBACK CrashVeh(EXCEPTION_POINTERS *ep) {
     }
     LOG("%s", s.c_str());
     return EXCEPTION_CONTINUE_SEARCH;
+}
+// ---------------------------------------------------------------- v1.0.1: 다른 게임 판(롤백판·10월 16일판)에서 우리가 쓰는 게임 자리 찾기
+//  11월 5일판이면 아래 값 그대로. 판이 다르면 게임이 켜질 때 한 번, 11월 5일판 함수 모양(상대 주소 칸은 빼고)으로 실행 파일을 훑어
+//  딱 한 곳만 맞을 때만 씀 (계절 맵이 판을 맞출 때 함수 99% 가 상대 주소만 빼고 같았음). 못 찾으면 그 기능만 빠짐.
+static uintptr_t g_rvEnvState = 0x27D5FF8, g_rvEnvTab = 0x63CF40, g_rvEnvReset = 0x3F2EE0, g_rvLoopSlot = 0x16FF3D8, g_rvLoopFn = 0xF41370;
+static bool g_uiExeOk, g_loopExeOk;   // 그래픽 탭 / 정밀 리플렉스에 쓸 게임 자리가 있는지
+static std::string g_sigWhy = "아직";
+static std::vector<int> SigPat(const char *t) {
+    std::vector<int> v;
+    for (const char *q = t; *q;) {
+        while (*q == ' ') q++;
+        if (!*q) break;
+        if (q[0] == '?') { v.push_back(-1); q += (q[1] == '?') ? 2 : 1; continue; }
+        v.push_back((int)strtol(std::string(q, 2).c_str(), nullptr, 16)); q += 2;
+    }
+    return v;
+}
+// 실행 파일의 코드(code=true) 또는 데이터 구역에서 모양 찾기 — 맞은 곳 수를 돌려줌 (앞 max 개는 hits 에)
+static int SigScan(const std::vector<int> &pat, bool code, uintptr_t *hits, int max) {
+    if (pat.empty() || pat[0] < 0) return 0;
+    auto nt = (IMAGE_NT_HEADERS64 *)(g_exeBase + ((IMAGE_DOS_HEADER *)g_exe)->e_lfanew);
+    auto sec = IMAGE_FIRST_SECTION(nt);
+    int cnt = 0;
+    size_t m = pat.size();
+    for (int i = 0; i < nt->FileHeader.NumberOfSections; i++) {
+        bool isCode = (sec[i].Characteristics & (IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE)) != 0;
+        if (isCode != code) continue;
+        uintptr_t a = g_exeBase + sec[i].VirtualAddress, end = a + std::max(sec[i].Misc.VirtualSize, sec[i].SizeOfRawData);
+        while (a < end) {   // 읽을 수 있는 칸만
+            MEMORY_BASIC_INFORMATION mi;
+            if (!VirtualQuery((void *)a, &mi, sizeof(mi))) break;
+            uintptr_t rEnd = std::min(end, (uintptr_t)mi.BaseAddress + mi.RegionSize);
+            const DWORD rd = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+            bool ok = mi.State == MEM_COMMIT && (mi.Protect & rd) && !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD));   // 읽을 수 있는 칸만 (실행 전용 칸은 건너뜀)
+            if (ok && rEnd - a >= m) {
+                const uint8_t *lo = (const uint8_t *)a;
+                size_t n = rEnd - a;
+                for (size_t k = 0; k + m <= n;) {
+                    const uint8_t *q = (const uint8_t *)memchr(lo + k, pat[0], n - m + 1 - k);
+                    if (!q) break;
+                    size_t at = q - lo, j = 1;
+                    for (; j < m; j++) if (pat[j] >= 0 && lo[at + j] != (uint8_t)pat[j]) break;
+                    if (j == m) { if (cnt < max) hits[cnt] = (uintptr_t)(lo + at); cnt++; }
+                    k = at + 1;
+                }
+            }
+            a = rEnd;
+        }
+    }
+    return cnt;
+}
+struct SigFound { uintptr_t env = 0, tab = 0, rst = 0, lf = 0, ls = 0; std::string r; double ms = 0; };
+static void SigFind(SigFound &o) {
+    int64_t t0 = Qpc();
+    std::string &r = o.r;
+    uintptr_t h[4];
+    // 1) 환경설정 상태 칸: 환경설정에 들어갈 때 부르는 함수(11월 5일판 FUN_140605600) 첫머리에서 상태를 전역 칸에 넣음 (+0x33 mov [rip+disp],rsi)
+    static const char *P_ENV = "48 8B C4 55 57 41 56 48 8B EC 48 81 EC 80 00 00 00 48 C7 45 B0 FE FF FF FF 48 89 58 10 48 89 70 18 48 8B F1 E8 ?? ?? ?? ?? "
+                               "C7 80 C8 02 00 00 01 00 00 00 48 89 35 ?? ?? ?? ?? 48 8B CE E8";
+    int n = SigScan(SigPat(P_ENV), true, h, 4);
+    uintptr_t env = 0;
+    if (n == 1 && Readable((void *)h[0], 0x240)) {
+        const uint8_t *f = (const uint8_t *)h[0];   // 게임 탭 창 3개를 상태 +0x470/+0x478/+0x480 에 넣는 자리도 같아야 (우리 탭이 그 칸을 씀)
+        bool anchors = !memcmp(f + 0xFB, "\x48\x89\x9E\x70\x04\x00\x00", 7) && !memcmp(f + 0x177, "\x48\x89\x86\x78\x04\x00\x00", 7) &&
+                       !memcmp(f + 0x22F, "\x48\x89\xBE\x80\x04\x00\x00", 7);
+        uintptr_t t = (uintptr_t)(f + 0x3A) + (intptr_t)*(const int32_t *)(f + 0x36);
+        if (anchors && t > g_exeBase && t + 8 <= g_exeBase + g_exeSize) env = t - g_exeBase;
+        r += Fmt(" 환경설정 상태 칸=%s", env ? Fmt("+0x%llX (들어가는 함수 +0x%llX)", (unsigned long long)env, (unsigned long long)(h[0] - g_exeBase)).c_str() : (anchors ? "칸 주소 이상" : "창 칸 자리 다름"));
+    } else r += Fmt(" 환경설정 상태 칸=못 찾음(맞은 곳 %d)", n);
+    // 2) 게임 탭 바꾸기 함수 (11월 5일판 FUN_14063CF40)
+    static const char *P_TAB = "48 89 5C 24 08 57 48 83 EC 20 8B BA 80 00 00 00 48 8B D9 8B CF 85 FF 74 ?? 83 E9 01 74 ?? 83 F9 01 0F 85 ?? ?? ?? ?? "
+                               "48 8B 8B 70 04 00 00 33 D2 48 8B 01 FF 90 C8 00 00 00 48 8B 8B 78 04 00 00 33 D2 48 8B 01 FF 90 C8 00 00 00 48 8B 8B 80 04 00 00";
+    n = SigScan(SigPat(P_TAB), true, h, 4);
+    uintptr_t tab = n == 1 ? h[0] - g_exeBase : 0;
+    r += Fmt(" · 탭 바꾸기=%s", tab ? Fmt("+0x%llX", (unsigned long long)tab).c_str() : Fmt("못 찾음(맞은 곳 %d)", n).c_str());
+    // 3) 설정 기본값 함수 (게임 '초기화' 버튼, 11월 5일판 FUN_1403F2EE0) — 없어도 탭은 됨 (우리 탭 초기화만 게임 버튼을 못 따라감)
+    static const char *P_RESET = "33 C0 C7 41 30 01 00 00 00 89 41 2C 89 81 EC 00 00 00 89 41 18 C7 41 4C 01 00 00 00 48 83 89 A8 00 00 00 08 "
+                                 "C7 41 50 01 00 00 00 48 81 A1 A8 00 00 00 FF 7F FF FF 48 81 89 A8 00 00 00 00 40 00 00 48 81 A1 A8 00 00 00 FF FF FF FE 85 D2 75";
+    n = SigScan(SigPat(P_RESET), true, h, 4);
+    uintptr_t rst = n == 1 ? h[0] - g_exeBase : 0;
+    r += Fmt(" · 초기화=%s", rst ? Fmt("+0x%llX", (unsigned long long)rst).c_str() : Fmt("못 찾음(맞은 곳 %d)", n).c_str());
+    // 4) 게임 한 바퀴 함수(11월 5일판 FUN_140F41370) + 그 함수를 가리키는 칸(데이터 구역에서 그 주소 값이 딱 한 곳)
+    static const char *P_LOOP = "40 53 55 56 57 41 54 41 55 41 56 41 57 48 83 EC 68 48 8B 42 08 48 8B F2 48 8B E9 45 33 C0 48 8B 78 08 48 8B 41 08 48 8B D7 "
+                                "48 8B 40 20 48 89 44 24 50 48 8B 81 80 00 00 00 4C 8B 78 20 48 8B 41 78 48 8B 58 20 48 8B CB 48 89 5C 24 30 E8 ?? ?? ?? ?? "
+                                "4C 8B C7 48 8B D6 48 8B CB E8";
+    n = SigScan(SigPat(P_LOOP), true, h, 4);
+    uintptr_t lf = n == 1 ? h[0] - g_exeBase : 0, ls = 0;
+    int ns = 0;
+    if (lf) {
+        uint64_t v = g_exeBase + lf;
+        std::vector<int> pv;
+        for (int i = 0; i < 8; i++) pv.push_back((int)((v >> (8 * i)) & 0xFF));
+        ns = SigScan(pv, false, h, 4);
+        if (ns == 1) ls = h[0] - g_exeBase;
+    }
+    r += Fmt(" · 한 바퀴 함수=%s", lf ? Fmt("+0x%llX, 칸 %s", (unsigned long long)lf, ls ? Fmt("+0x%llX", (unsigned long long)ls).c_str() : Fmt("못 찾음(%d곳)", ns).c_str()).c_str()
+                                    : Fmt("못 찾음(맞은 곳 %d)", n).c_str());
+    o.env = env; o.tab = tab; o.rst = rst; o.lf = lf; o.ls = ls; o.ms = TicksMs(Qpc() - t0);
+}
+// 11월 5일판에서도 한 번(뒤에서) 찾아 보고 알려진 자리와 같은지 기록 — 모양이 맞게 짜였는지 확인 (다른 판 사용자는 이 모양으로만 찾으니까)
+static DWORD WINAPI SigSelfCheck(void *) {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    Sleep(15000);
+    SigFound f;
+    SigFind(f);
+    bool same = f.env == 0x27D5FF8 && f.tab == 0x63CF40 && f.rst == 0x3F2EE0 && f.lf == 0xF41370 && f.ls == 0x16FF3D8;
+    LOG("게임 자리 찾기 자가진단(11월 5일판): %s (%.0fms) →%s", same ? "모양으로 찾은 자리 = 알려진 자리 (다른 판도 이 모양으로 찾음)" : "다름! 다른 판에서 못 찾거나 틀릴 수 있음", f.ms, f.r.c_str());
+    return 0;
+}
+static void ResolveExeSigs() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    if (g_exeOk) {
+        g_uiExeOk = g_loopExeOk = true; g_sigWhy = "11월 5일판 (그대로)";
+        HANDLE th = CreateThread(nullptr, 0, SigSelfCheck, nullptr, 0, nullptr);
+        if (th) CloseHandle(th);
+        return;
+    }
+    SigFound f;
+    SigFind(f);
+    if (f.env && f.tab) { g_rvEnvState = f.env; g_rvEnvTab = f.tab; g_uiExeOk = true; }
+    g_rvEnvReset = f.rst;   // 0 = 초기화 걸기 안 함
+    if (f.lf && f.ls) { g_rvLoopFn = f.lf; g_rvLoopSlot = f.ls; g_loopExeOk = true; }
+    g_sigWhy = Fmt("그래픽 탭 %s, 정밀 리플렉스 %s (%.0fms)", g_uiExeOk ? "됨" : "안 됨", g_loopExeOk ? "됨" : "안 됨", f.ms);
+    LOG("다른 게임 판 — 게임 자리 찾기: %s →%s", g_sigWhy.c_str(), f.r.c_str());
 }
 template <class T> static bool ReadGame(uintptr_t rva, T &out) {
     if (!g_exeOk) return false;
@@ -439,6 +565,44 @@ static void SetBanner(const wchar_t *t) {
     g_bannerVer++;
     ReleaseSRWLockExclusive(&g_bannerLock);
     LOG("배너: %s", W2U(t ? t : L"").c_str());
+}
+// v1.0.2: 게임 안 알림 — 모드 기능이 꺼지는 까닭을 오류 코드와 함께 화면 위에 30초 띄움 (제보자가 그 글자만 적어 주면 고칠 수 있게)
+static std::wstring g_noticeText;
+static double g_noticeUntil = 0;
+static void Notice(const char *code, const std::string &msg, int sec = 30) {
+    static std::string shown;   // 같은 코드는 한 번만
+    if (shown.find(std::string("|") + code + "|") != std::string::npos) return;
+    shown += std::string("|") + code + "|";
+    std::string t = std::string("프레임 생성 모드 알림 [") + code + "] " + msg + " — 이 글자를 그대로 댓글로 알려 주세요";
+    int n = MultiByteToWideChar(CP_UTF8, 0, t.c_str(), -1, nullptr, 0);
+    std::wstring w(n > 0 ? n - 1 : 0, L'\0');
+    if (n > 1) MultiByteToWideChar(CP_UTF8, 0, t.c_str(), -1, &w[0], n);
+    g_noticeText = w;
+    g_noticeUntil = TicksMs(Qpc() - g_t0) + sec * 1000.0;
+    SetBanner(w.c_str());
+    LOG("게임 안 알림 [%s] %s", code, msg.c_str());
+}
+static void NoticeTick() {   // 넘길 때마다: 시간이 지나면 알림만 지움 (시험 배너는 그대로)
+    if (g_noticeUntil <= 0 || TicksMs(Qpc() - g_t0) < g_noticeUntil) return;
+    g_noticeUntil = 0;
+    bool mine;
+    AcquireSRWLockShared(&g_bannerLock); mine = g_bannerText == g_noticeText; ReleaseSRWLockShared(&g_bannerLock);
+    if (mine) SetBanner(nullptr);
+}
+// v1.0.2: 셰이더 컴파일러 — 윈도우 것이 없으면 게임 폴더 것(삼국지14 가 d3dcompiler_46 을 같이 깖)
+static HMODULE LoadCompiler() {
+    static HMODULE m = nullptr;
+    static bool tried = false;
+    if (tried) return m;
+    tried = true;
+    const std::wstring cands[] = {std::wstring(g_sysDir) + L"\\d3dcompiler_47.dll", g_gameDir + L"d3dcompiler_47.dll", g_gameDir + L"d3dcompiler_46.dll"};
+    for (auto &c : cands) {
+        m = LoadLibraryW(c.c_str());
+        if (m && GetProcAddress(m, "D3DCompile")) { LOG("셰이더 컴파일러: %s", W2U(c).c_str()); return m; }
+        m = nullptr;
+    }
+    LOG("셰이더 컴파일러를 못 찾음 (윈도우 d3dcompiler_47·게임 폴더 d3dcompiler_46 모두 없음)");
+    return nullptr;
 }
 static void RenderBanner(UINT bbW, UINT bbH) {
     std::wstring text;
@@ -789,7 +953,7 @@ static std::string BelowWrapper(IDXGISwapChain *sc, bool &keepIt) {
     bool migoto = !dir.empty() && GetFileAttributesW((dir + L"\\d3dx.ini").c_str()) != INVALID_FILE_ATTRIBUTES;
     bool season = GetProcAddress(m, "SeasonGfx_Params") != nullptr;
     keepIt = migoto || season;   // ReShade 같은 것은 살려 두면 숨은 창에 효과를 헛그려 일만 늘어 → 그대로 둠
-    return W2U(path) + (migoto ? " (3DMigoto — 계절 맵 예전 엔진 등)" : season ? " (계절 맵 새 엔진)" : " (살려 둘 대상 아님)");
+    return W2U(path) + (season ? " (계절 맵 새 엔진)" : migoto ? " (3DMigoto — 계절 맵 예전 엔진 등)" : " (살려 둘 대상 아님)");
 }
 static LRESULT CALLBACK KeepWndProc(HWND h, UINT m, WPARAM w, LPARAM l) { return DefWindowProcW(h, m, w, l); }
 // DX12 로 바꾼 뒤: 아래 모드가 감싼 화면판을 숨은 창에 하나 만들어 살려 둠 (게임 창은 DX12 가 씀)
@@ -1043,6 +1207,7 @@ static bool SwitchToB(Proxy *p) {
     if (FAILED(hr)) {
         HRESULT h2 = CreateNative(p);
         LOG("DX12 화면판을 끝내 못 만들어 지금 방식으로 되돌림 (%s)", HrStr(h2).c_str());
+        Notice("E-DX12-SWAP", "DX12 화면을 못 만들어 이 모드 기능이 꺼져 있습니다 (" + HrStr(hr) + ", 게임은 원래대로 돎)");
         return false;
     }
     p->mode = 1;
@@ -1119,8 +1284,10 @@ static void BannerA(Proxy *p) {
     g_L.imm->CopySubresourceRegion(p->natBuf, 0, x, y, 0, p->bannerTex, 0, nullptr);
 }
 
+static void UiFrame(Proxy *p);
 static HRESULT PresentA(Proxy *p, UINT sync, UINT flags, double *presUs) {
     if (p->fake && p->natBuf) {
+        UiFrame(p);   // v1.0.2: DX12 로 못 바꾼 PC 에서도 그래픽 탭은 보이게 (까닭을 보여 줌)
         g_L.imm->CopyResource(p->natBuf, p->fake);
         BannerA(p);
     }
@@ -1350,6 +1517,7 @@ static HRESULT PresentCore(Proxy *p, UINT sync, UINT flags) {
     HRESULT hr;
     double presUs = 0;
     int mode;
+    NoticeTick();
     // v1.0.1: 아래 모드의 프레임 일 (계절 맵 예전 엔진의 '몇 월' 값 등) — 잠금 밖에서 (그 모드가 화면판 함수를 불러도 막히지 않게)
     if (!(flags & DXGI_PRESENT_TEST) && p->mode == 1 && p->keep) KeepPresent(p);
     {
@@ -1765,6 +1933,7 @@ static HRESULT MakeProxy(IDXGIFactory *f, IUnknown *dev, const DXGI_SWAP_CHAIN_D
         return ((PFN_CSC)g_hCSC.tramp)(f, dev, &d, pp);
     }
     LOG("대리 화면판 준비됨: %s, DX12 가능=%d %s", DescStr(p->desc).c_str(), p->canB, p->canB ? "" : p->noB.c_str());
+    if (!p->canB) Notice("E-DX12-NO", "DX12 로 바꿀 수 없어 이 모드 기능이 꺼져 있습니다 (" + p->noB + ")");
     *pp = (IDXGISwapChain *)p;
     g_px = p;
     bool exp = false;

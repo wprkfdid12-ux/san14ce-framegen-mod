@@ -355,9 +355,10 @@ static int64_t Hk_Loop(int64_t a, int64_t b, int64_t c, int64_t d) {
     return o_Loop(a, b, c, d);
 }
 static void InstallLoopHook() {
-    if (!g_exeOk || o_Loop) return;
-    void **slot = (void **)(g_exeBase + 0x16FF3D8);
-    void *expect = (void *)(g_exeBase + 0xF41370);
+    ResolveExeSigs();   // v1.0.1
+    if (!g_loopExeOk || o_Loop) return;
+    void **slot = (void **)(g_exeBase + g_rvLoopSlot);
+    void *expect = (void *)(g_exeBase + g_rvLoopFn);
     if (!Readable(slot, 8)) { LOG("게임 한 바퀴 칸을 못 읽음 → 정밀 리플렉스 안 씀"); return; }
     void *cur = *slot;
     if (cur != expect) LOG("알림: 게임 한 바퀴 칸이 이미 바뀌어 있음 (%s) → 그 위에 이어 붙임", ModOf(cur).c_str());
@@ -800,9 +801,8 @@ static const char kMvecHlsl[] =
     "}\n";
 static bool BuildMvecPipeline(std::string &why) {
     if (g_fg.pso) return true;
-    std::wstring dc = std::wstring(g_sysDir) + L"\\d3dcompiler_47.dll";
-    HMODULE m = LoadLibraryW(dc.c_str());
-    if (!m) { why = "d3dcompiler_47 없음"; return false; }
+    HMODULE m = LoadCompiler();   // v1.0.2: 윈도우 것이 없으면 게임 폴더 것
+    if (!m) { why = "셰이더 컴파일러(d3dcompiler_47/46) 없음"; return false; }
     typedef HRESULT(WINAPI * PFN_Compile)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO *, ID3DInclude *, LPCSTR, LPCSTR, UINT, UINT, ID3DBlob **, ID3DBlob **);
     auto comp = (PFN_Compile)GetProcAddress(m, "D3DCompile");
     if (!comp) { why = "D3DCompile 없음"; return false; }
@@ -877,7 +877,7 @@ static bool FgEnsureInputs(Proxy *p) {
         if (!g_fg.depthCs11) {
             static const char cs[] = "Texture2D<float> D : register(t0);\nRWTexture2D<float> O : register(u0);\n"
                                      "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) { O[id.xy] = D.Load(int3(id.xy, 0)); }\n";
-            HMODULE m = LoadLibraryW((std::wstring(g_sysDir) + L"\\d3dcompiler_47.dll").c_str());
+            HMODULE m = LoadCompiler();
             typedef HRESULT(WINAPI * PFN_Compile)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO *, ID3DInclude *, LPCSTR, LPCSTR, UINT, UINT, ID3DBlob **, ID3DBlob **);
             auto comp = m ? (PFN_Compile)GetProcAddress(m, "D3DCompile") : nullptr;
             ID3DBlob *code = nullptr, *err = nullptr;

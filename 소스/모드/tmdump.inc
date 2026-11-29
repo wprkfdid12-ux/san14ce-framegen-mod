@@ -285,7 +285,7 @@ static std::string TmWrite() {
     std::string txt, sum;
     txt += Fmt("톤맵 패스 상태 (%s)\r\n%s\r\n\r\n", LAYER_VERSION, d.note.c_str());
     txt += Fmt("픽셀 셰이더 지문 %016llx, 꼭짓점 %016llx\r\n\r\n", (unsigned long long)d.psHash, (unsigned long long)d.vsHash);
-    HMODULE m = LoadLibraryW((std::wstring(g_sysDir) + L"\\d3dcompiler_47.dll").c_str());
+    HMODULE m = LoadCompiler();
     typedef HRESULT(WINAPI * PFN_Dis)(LPCVOID, SIZE_T, UINT, LPCSTR, ID3DBlob **);
     auto dis = m ? (PFN_Dis)GetProcAddress(m, "D3DDisassemble") : nullptr;
     auto dump = [&](const std::vector<uint8_t> &bc, const wchar_t *bin, const wchar_t *asmName) {

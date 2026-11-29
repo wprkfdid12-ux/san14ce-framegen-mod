@@ -428,7 +428,7 @@ static bool ComposeInit() {
     if (g_cmp.ok) return true;
     if (g_cmp.tried) return false;
     g_cmp.tried = true;
-    HMODULE m = LoadLibraryW((std::wstring(g_sysDir) + L"\\d3dcompiler_47.dll").c_str());
+    HMODULE m = LoadCompiler();
     typedef HRESULT(WINAPI * PFN_Compile)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO *, ID3DInclude *, LPCSTR, LPCSTR, UINT, UINT, ID3DBlob **, ID3DBlob **);
     auto comp = m ? (PFN_Compile)GetProcAddress(m, "D3DCompile") : nullptr;
     if (!comp) { g_cmp.why = "D3DCompile 없음"; return false; }

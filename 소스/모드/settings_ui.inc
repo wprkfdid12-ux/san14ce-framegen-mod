@@ -119,9 +119,14 @@ static UiItem g_uiItems[] = {
 static const int kUiN = (int)(sizeof(g_uiItems) / sizeof(g_uiItems[0]));
 static const wchar_t *kUiHelpTab = L"DLSS 프레임 생성 모드가 더하는 그래픽 설정입니다.\n항목에 마우스를 올리면 설명이 나옵니다. 바꾸면 바로 적용되고 저장됩니다.";
 
+// v1.0.2: DX12 로 못 바꾼 PC(지금 방식으로 돎)에서는 모든 칸을 못 고르게 하고 까닭을 보여 줌
+static bool UiDx12On() { Proxy *p = g_px; return p && p->mode == 1; }
+static const wchar_t *UiWhy(const UiItem &it, int o) {
+    if (!UiDx12On()) return L"DX12로 바꾸지 못해 이 모드 기능이 꺼져 있습니다. 게임을 켤 때 화면 위에 뜬 알림의 오류 코드를 알려 주세요.";
+    return it.why ? it.why(o) : nullptr;
+}
 static bool UiAllDisabled(const UiItem &it) {
-    if (!it.why) return false;
-    for (int o = 0; o < it.nopt; o++) if (!it.why(o)) return false;
+    for (int o = 0; o < it.nopt; o++) if (!UiWhy(it, o)) return false;
     return true;
 }
 // ---------------------------------------------------------------- 저장
@@ -197,9 +202,11 @@ static uintptr_t __fastcall Hk_CfgReset(void *a, uintptr_t b, uintptr_t c, uintp
 static std::string g_uiResetHookWhy = "아직";
 static void UiResetHookInstall() {
     static bool tried = false;
-    if (tried || !g_exeOk) return;
+    ResolveExeSigs();
+    if (tried || !g_uiExeOk) return;
     tried = true;
-    uint8_t *t = (uint8_t *)(g_exeBase + kEnvCfgResetRva);
+    if (!g_rvEnvReset) { g_uiResetHookWhy = "이 게임 판에서 함수를 못 찾음"; LOG("12단계 R5: 초기화 걸기 안 함 (%s)", g_uiResetHookWhy.c_str()); return; }
+    uint8_t *t = (uint8_t *)(g_exeBase + g_rvEnvReset);
     if (!Readable(t, 16)) { g_uiResetHookWhy = "읽을 수 없음"; LOG("12단계 R5: 초기화 걸기 못 함 (%s)", g_uiResetHookWhy.c_str()); return; }
     bool known = !memcmp(t, kEnvCfgResetHead, sizeof(kEnvCfgResetHead)) || t[0] == 0xE9 || (t[0] == 0xFF && t[1] == 0x25);
     if (!known) { g_uiResetHookWhy = "함수 첫머리가 다름(게임 판이 다름?)"; LOG("12단계 R5: 초기화 걸기 안 함 (%s)", g_uiResetHookWhy.c_str()); return; }
@@ -306,7 +313,7 @@ static void UiToGameTab(int t) {
     void *st = g_ui.state; if (!st || t < 0 || t > 2) return;
     alignas(16) uint8_t node[0x100] = {};
     *(int *)(node + 0x80) = t;
-    ((PFN_EnvTabSwitch)(g_exeBase + kEnvTabSwitchRva))(st, node);
+    ((PFN_EnvTabSwitch)(g_exeBase + g_rvEnvTab))(st, node);
     g_ui.active = false; g_uiActiveA = false;
     g_ui.dragThumb = false; g_ui.hold = 0;
     g_ui.verTabs++;
@@ -339,7 +346,7 @@ static void UiSetHelpRow(int r, const wchar_t *why) {
 }
 static void UiChange(int r, int o) {
     UiItem &it = g_uiItems[r];
-    if (it.why && it.why(o)) { UiSetHelpRow(r, it.why(o)); return; }
+    if (UiWhy(it, o)) { UiSetHelpRow(r, UiWhy(it, o)); return; }
     if (it.get() == o) return;
     it.set(o);
     // 묶인 규칙: 프레임 생성을 켜면 리플렉스도 켬
@@ -358,7 +365,7 @@ static void UiResetAll(const char *why) {
     std::string log;
     for (auto &it : g_uiItems) {
         int v = it.def;
-        if (it.why && it.why(v)) for (int o = 0; o < it.nopt; o++) if (!it.why(o)) { v = o; break; }
+        if (UiWhy(it, v)) for (int o = 0; o < it.nopt; o++) if (!UiWhy(it, o)) { v = o; break; }
         if (it.get() != v) { it.set(v); log += Fmt(" %s=%d", it.key, v); }
     }
     if (g_fgWant.load() >= 1) g_simNoReflex = 0;
@@ -406,7 +413,7 @@ static void UiHandle(const UiEvent &e) {
         }
         if (hs != g_ui.hoverSb) { g_ui.hoverSb = hs; g_ui.verSb++; }
         if (r >= 0) {
-            UiSetHelpRow(r, UiAllDisabled(g_uiItems[r]) && g_uiItems[r].why ? g_uiItems[r].why(0) : nullptr);
+            UiSetHelpRow(r, UiAllDisabled(g_uiItems[r]) ? UiWhy(g_uiItems[r], 0) : nullptr);
             // 마우스 올린 줄이 가려져 있으면 보이게 당김
             float top = r * kRowStep;
             if (top < g_ui.target) UiScrollTo(top);
@@ -690,7 +697,7 @@ static void UiRenderRow(UiTex &t, int r, float s, bool srgb) {
     int cur = it.get();
     float bw = UiBtnW(it);
     for (int o = 0; o < it.nopt; o++) {
-        bool dis = it.why && it.why(o), on = o == cur;
+        bool dis = UiWhy(it, o) != nullptr, on = o == cur;
         int state = dis ? 3 : on ? 2 : 0;   // 마우스 올림(노랑)은 따로 덧그림 (UiRenderHoverBtn) — 줄 전체를 다시 그리지 않게
         float bx = P + (kCtlX + o * bw) * s, by = P + kBtnY * s;
         if (GaSkins()) Draw9(g, (o == 0 ? SK_RL0 : o == it.nopt - 1 ? SK_RR0 : SK_RC0) + state, bx, by, bx + bw * s, by + kBtnH * s, s, 12, 12);
@@ -709,7 +716,7 @@ static bool UiHoverNeeded() {
     int r = g_ui.hoverRow, o = g_ui.hoverBtn;
     if (r < 0 || r >= kUiN || o < 0 || o >= g_uiItems[r].nopt) return false;
     const UiItem &it = g_uiItems[r];
-    return !(o == it.get() && !(it.why && it.why(o)));   // 고른 버튼은 올려도 그대로
+    return !(o == it.get() && !UiWhy(it, o));   // 고른 버튼은 올려도 그대로
 }
 static void UiRenderHoverBtn(UiTex &t, float s, bool srgb) {
     int r = g_ui.hoverRow, o = g_ui.hoverBtn;
@@ -719,7 +726,7 @@ static void UiRenderHoverBtn(UiTex &t, float s, bool srgb) {
     Bitmap bmp((INT)w, (INT)h, PixelFormat32bppPARGB);
     Graphics g(&bmp);
     UiPrepG(g);
-    bool dis = it.why && it.why(o), on = o == it.get();
+    bool dis = UiWhy(it, o) != nullptr, on = o == it.get();
     int state = dis ? 4 : 1;
     float bx = kHovPad * s, by = kHovPad * s;
     if (GaSkins()) Draw9(g, (o == 0 ? SK_RL0 : o == it.nopt - 1 ? SK_RR0 : SK_RC0) + state, bx, by, bx + bw * s, by + kBtnH * s, s, 12, 12);
@@ -857,7 +864,7 @@ static bool UiPipeInit() {
     if (g_up.ok) return true;
     if (g_up.tried) return false;
     g_up.tried = true;
-    HMODULE m = LoadLibraryW((std::wstring(g_sysDir) + L"\\d3dcompiler_47.dll").c_str());
+    HMODULE m = LoadCompiler();
     typedef HRESULT(WINAPI * PFN_Compile)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO *, ID3DInclude *, LPCSTR, LPCSTR, UINT, UINT, ID3DBlob **, ID3DBlob **);
     auto comp = m ? (PFN_Compile)GetProcAddress(m, "D3DCompile") : nullptr;
     if (!comp) return false;
@@ -930,9 +937,14 @@ static void UiDrawTex(ID3D11DeviceContext *c, UiTex &t, float s, float ox, float
 static uint32_t g_uiLastVerList = 0;
 static float g_uiLastScroll = -1;
 static void UiFrame(Proxy *p) {
-    if (!g_exeOk || !p || !p->fake) return;
+    ResolveExeSigs();   // v1.0.1: 다른 게임 판이면 여기서 한 번 자리 찾기
+    if (!g_uiExeOk) {
+        auto nt = (IMAGE_NT_HEADERS64 *)(g_exeBase + ((IMAGE_DOS_HEADER *)g_exe)->e_lfanew);
+        Notice("E-VER", Fmt("이 게임 판(실행 파일 %08X)에서 그래픽 탭 자리를 못 찾아 탭을 넣지 못했습니다. 다른 기능은 설정 파일대로 돎", (unsigned)nt->FileHeader.TimeDateStamp), 40);
+    }
+    if (!g_uiExeOk || !p || !p->fake) return;
     GaStart();   // 게임 그림·글꼴 읽기 (처음 한 번, 낮은 우선순위 스레드)
-    void *st = *(void **)(g_exeBase + kEnvStateRva);
+    void *st = *(void **)(g_exeBase + g_rvEnvState);
     bool open = st != nullptr;
     if (open != g_ui.open || (open && st != g_ui.state)) {
         g_ui.open = open; g_ui.state = st; g_uiOpenA = open;
@@ -968,9 +980,10 @@ static void UiFrame(Proxy *p) {
     if (g_ui.active) {   // 게임이 창을 다시 보이게 하면(초기화 등) 다시 숨김
         for (int i = 0; i < 3; i++) { void *w = *UiWins(st, i); if (UiWinVisible(w)) { UiSetVisible(w, 0); g_ui.hideFix++; } }
     }
-    if (!UiGdipInit() || !UiPipeInit()) return;
+    if (!UiGdipInit()) { Notice("E-UI-GDIP", "그래픽 탭을 그릴 GDI+ 를 못 켰습니다"); return; }
+    if (!UiPipeInit()) { Notice("E-UI-SHADER", "그래픽 탭 셰이더를 못 만들었습니다 (셰이더 컴파일러 없음 또는 실패)"); return; }
     D3D11_TEXTURE2D_DESC bd; p->fake->GetDesc(&bd);
-    if (!UiRtv(p->fake)) return;
+    if (!UiRtv(p->fake)) { Notice("E-UI-RTV", Fmt("게임 화면(형식 %d)에 그래픽 탭을 그릴 수 없습니다", (int)bd.Format)); return; }
     UINT bbW = bd.Width, bbH = bd.Height;
     g_uiBbW = bbW; g_uiBbH = bbH;
     float s = std::min(bbW / 1920.f, bbH / 1080.f), ox = (bbW - 1920.f * s) / 2, oy = (bbH - 1080.f * s) / 2;
