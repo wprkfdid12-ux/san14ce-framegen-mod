@@ -1,0 +1,22 @@
+{
+ "installer": 1,
+ "installer_url": "updates/installer/FrameGenSetup.exe",
+ "installer_sha256": "bba3a94b83d50aab90ca749229c147fc17ab2a19ae7af3e525e628c4d8b13e1b",
+ "installer_size": 933888,
+ "releases": [
+  {
+   "tag": "v1.0",
+   "date": "2026-11-29",
+   "title": "첫 정식판",
+   "game": "11월 5일 업데이트판",
+   "manifest": "updates/v1.0/manifest.json",
+   "notes": [
+    "프레임 생성: 끔 · 2배~6배 · 자동 (RTX 40 이상은 DLSS, 라데온·인텔·RTX 20·30은 FSR 2배)",
+    "DLSS 업스케일 · DLAA, DLSS 화질 고르기 (자동 · 가볍게 · 선명하게 · 더 선명하게)",
+    "HDR (밝은 곳 세기 · 최대 밝기 · 장면 밝기 · 글자 밝기 조절)",
+    "반응 줄이기 (리플렉스 · 안티랙 2), 화면 프레임 제한, 선명도",
+    "모든 기능은 게임 환경설정의 '그래픽' 탭에서 켜고 끕니다"
+   ]
+  }
+ ]
+}

@@ -1,0 +1,96 @@
+{
+ "tag": "v1.0",
+ "date": "2026-11-29",
+ "files": [
+  {
+   "path": "xinput1_3.dll",
+   "size": 13312,
+   "sha256": "e4b02d265fb434042137e7307cad9facb8e7613b0013bd4a54ddee28f07512cc",
+   "url": "updates/files/e4b02d265fb43404/xinput1_3.dll"
+  },
+  {
+   "path": "SAN14_DLSS/FidelityFX_LICENSE.txt",
+   "size": 65681,
+   "sha256": "410f9c138e766e846acf2dc93db768198def0293a017d7e3296815b451688dbe",
+   "url": "updates/files/410f9c138e766e84/FidelityFX_LICENSE.txt"
+  },
+  {
+   "path": "SAN14_DLSS/NVIDIA_RTX_SDK_LICENSE.txt",
+   "size": 26727,
+   "sha256": "3027f23ca5a46dd9cb8183fbd522983a86f64d7daac5982912bf9f214671f294",
+   "url": "updates/files/3027f23ca5a46dd9/NVIDIA_RTX_SDK_LICENSE.txt"
+  },
+  {
+   "path": "SAN14_DLSS/SAN14_DLSS.dll",
+   "size": 665088,
+   "sha256": "d533186f1bf2d2b7871dca50c1dfad5a0decf84ad9385854e08f431aeff05b27",
+   "url": "updates/files/d533186f1bf2d2b7/SAN14_DLSS.dll"
+  },
+  {
+   "path": "SAN14_DLSS/Streamline_LICENSE.txt",
+   "size": 1591,
+   "sha256": "7b6f23e7d6f3ad6292f9308d2b42cdc3d82ae4e9b2abb55f230279d83bedd43d",
+   "url": "updates/files/7b6f23e7d6f3ad62/Streamline_LICENSE.txt"
+  },
+  {
+   "path": "SAN14_DLSS/amd_fidelityfx_framegeneration_dx12.dll",
+   "size": 29679376,
+   "sha256": "e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6",
+   "url": "updates/files/e6843252f58b0341/amd_fidelityfx_framegeneration_dx12.dll"
+  },
+  {
+   "path": "SAN14_DLSS/amd_fidelityfx_loader_dx12.dll",
+   "size": 39184,
+   "sha256": "e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb",
+   "url": "updates/files/e2191d3c0828be45/amd_fidelityfx_loader_dx12.dll"
+  },
+  {
+   "path": "SAN14_DLSS/nvngx_dlss.dll",
+   "size": 58956912,
+   "sha256": "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e",
+   "url": "updates/files/d00b5b0ab29c3ca1/nvngx_dlss.dll"
+  },
+  {
+   "path": "SAN14_DLSS/nvngx_dlssg.dll",
+   "size": 7506544,
+   "sha256": "8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7",
+   "url": "updates/files/8d59d49b36410dd6/nvngx_dlssg.dll"
+  },
+  {
+   "path": "SAN14_DLSS/sl.common.dll",
+   "size": 843904,
+   "sha256": "38eea3b4209afc455636ea372b5933d65fcc13becec6c84d101dcfc4d8648f75",
+   "url": "updates/files/38eea3b4209afc45/sl.common.dll"
+  },
+  {
+   "path": "SAN14_DLSS/sl.dlss.dll",
+   "size": 422016,
+   "sha256": "18871eea87c90345da97d8109faa81ea7d5840e8d99b51b55b0e46cfa177f84e",
+   "url": "updates/files/18871eea87c90345/sl.dlss.dll"
+  },
+  {
+   "path": "SAN14_DLSS/sl.dlss_g.dll",
+   "size": 637056,
+   "sha256": "3ed9538df724993bea8a050195a6a78b9c8c8a566d5b05ade477aab3c390e90f",
+   "url": "updates/files/3ed9538df724993b/sl.dlss_g.dll"
+  },
+  {
+   "path": "SAN14_DLSS/sl.interposer.dll",
+   "size": 652928,
+   "sha256": "b1d7395aebd7b9722841d64dcf7433680020b6a8e421f851c16d5ba0c2182edf",
+   "url": "updates/files/b1d7395aebd7b972/sl.interposer.dll"
+  },
+  {
+   "path": "SAN14_DLSS/sl.pcl.dll",
+   "size": 360064,
+   "sha256": "5698c38e722318681f215c9fe68e45b9bedd51378acc699d8eee26e961e57770",
+   "url": "updates/files/5698c38e72231868/sl.pcl.dll"
+  },
+  {
+   "path": "SAN14_DLSS/sl.reflex.dll",
+   "size": 388736,
+   "sha256": "443577e869352436ff7ec8f4d9c90418d3e95368436ce219261e0f4f07a38122",
+   "url": "updates/files/443577e869352436/sl.reflex.dll"
+  }
+ ]
+}
