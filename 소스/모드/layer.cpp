@@ -38,9 +38,9 @@
 #include "sl_dlss.h"
 
 #ifdef SAN14_RELEASE
-#define LAYER_VERSION "v1.0.4 (S13-R4 정식판)"
+#define LAYER_VERSION "v1.0.5 (S13-R5 정식판)"
 #else
-#define LAYER_VERSION "S13-R4-20261129"
+#define LAYER_VERSION "S13-R5-20261129"
 #endif
 __attribute__((used)) static const char kMark[] = "SAN14DLSS-BODY-S12R6";
 
@@ -2309,11 +2309,23 @@ static HRESULT WINAPI Hk_CreateDevice(IDXGIAdapter *a, D3D_DRIVER_TYPE t, HMODUL
 }
 static bool g_d3dHooked;
 static std::wstring g_sysD3D;
+// v1.0.5: 함수 몸체에 검. 예전(내보내기 표만 바꿈)은 게임이 시작할 때 이미 시스템 d3d11 을 바로 가져다 쓴 PC(계절 맵·2D 가 없어
+//  게임 폴더에 d3d11.dll 이 없는 PC)에서 게임 쪽 가져오기 표가 원래 함수를 그대로 가리켜 장치 만들기를 아예 못 봤음 → 모드가 안 끼어듦
+static IHook g_hCD;
 static void HookD3D11Module(HMODULE m, bool early) {
     if (g_d3dHooked) return;
     g_d3dHooked = true;
-    bool a = HookExport(m, "D3D11CreateDevice", (void *)Hk_CreateDevice, (void **)&o_CreateDevice);
-    LOG("시스템 d3d11 걸기 (%s): CreateDevice=%d  원래 함수 %s", early ? "이미 올라와 있었음" : "올라오는 순간", a, Prologue((void *)o_CreateDevice).c_str());
+    void *fn = (void *)GetProcAddress(m, "D3D11CreateDevice");
+    std::string pro = Prologue(fn);
+    bool a = false;
+    const char *how = "";
+    if (fn) {
+        g_hCD.name = "D3D11CreateDevice";
+        if (InstallInline(g_hCD, fn, (void *)Hk_CreateDevice)) { o_CreateDevice = (decltype(o_CreateDevice))g_hCD.tramp; a = true; how = "함수 몸체"; }
+    }
+    if (!a) { a = HookExport(m, "D3D11CreateDevice", (void *)Hk_CreateDevice, (void **)&o_CreateDevice); how = a ? "내보내기 표(몸체 걸기 실패)" : "실패"; }
+    LOG("시스템 d3d11 걸기 (%s): CreateDevice=%d %s %s  원래 함수 %s", early ? "이미 올라와 있었음" : "올라오는 순간", a, how, g_hCD.how.c_str(), pro.c_str());
+    if (!a) Notice("E-HOOK-D3D", "시스템 d3d11 장치 만들기에 걸지 못함 — 모드가 게임에 안 끼어듦\n· 함수 첫머리: " + pro + "\n· 걸기: " + g_hCD.how);
 }
 typedef struct { ULONG Flags; PCUNICODE_STRING FullDllName; PCUNICODE_STRING BaseDllName; PVOID DllBase; ULONG SizeOfImage; } LDR_DLL_LOADED_NOTIFICATION_DATA_;
 typedef VOID(CALLBACK *PLDR_NOTIFY)(ULONG, const void *, PVOID);
@@ -4155,7 +4167,7 @@ static DWORD WINAPI WatchThread(void *) {
             }
         }
         // 환경설정이 열렸는데 그래픽 탭이 안 그려지면
-        if (!g_exeOk) ResolveExeSigs();
+        ResolveExeSigs();
         void **slot = (void **)(g_exeBase + g_rvEnvState);
         bool open = (g_exeOk || g_uiExeOk) && Readable(slot, 8) && *slot != nullptr;
         if (!open) { openAt = -1; continue; }
