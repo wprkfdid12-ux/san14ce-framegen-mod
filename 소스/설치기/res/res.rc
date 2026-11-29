@@ -1,0 +1,23 @@
+1 ICON "app.ico"
+1 24 "app.manifest"
+101 RCDATA "hero.jpg"
+102 RCDATA "title.png"
+1 VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "041204B0"
+    BEGIN
+      VALUE "FileDescription", "SAN14 FrameGen Mod Setup"
+      VALUE "ProductName", "SAN14 FrameGen Mod"
+      VALUE "FileVersion", "1"
+      VALUE "OriginalFilename", "FrameGenSetup.exe"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x412, 1200
+  END
+END

@@ -1,0 +1,13 @@
+LIBRARY xinput1_3.dll
+EXPORTS
+    XInputGetState = P_XInputGetState @2
+    XInputSetState = P_XInputSetState @3
+    XInputGetCapabilities = P_XInputGetCapabilities @4
+    XInputEnable = P_XInputEnable @5
+    XInputGetDSoundAudioDeviceGuids = P_XInputGetDSoundAudioDeviceGuids @6
+    XInputGetBatteryInformation = P_XInputGetBatteryInformation @7
+    XInputGetKeystroke = P_XInputGetKeystroke @8
+    P_Ord100 @100 NONAME
+    P_Ord101 @101 NONAME
+    P_Ord102 @102 NONAME
+    P_Ord103 @103 NONAME
