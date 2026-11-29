@@ -38,9 +38,9 @@
 #include "sl_dlss.h"
 
 #ifdef SAN14_RELEASE
-#define LAYER_VERSION "v1.0.3 (S13-R3 정식판)"
+#define LAYER_VERSION "v1.0.4 (S13-R4 정식판)"
 #else
-#define LAYER_VERSION "S13-R3-20261129"
+#define LAYER_VERSION "S13-R4-20261129"
 #endif
 __attribute__((used)) static const char kMark[] = "SAN14DLSS-BODY-S12R6";
 
@@ -225,7 +225,15 @@ static LONG CALLBACK CrashVeh(EXCEPTION_POINTERS *ep) {
 //  딱 한 곳만 맞을 때만 씀 (계절 맵이 판을 맞출 때 함수 99% 가 상대 주소만 빼고 같았음). 못 찾으면 그 기능만 빠짐.
 static uintptr_t g_rvEnvState = 0x27D5FF8, g_rvEnvTab = 0x63CF40, g_rvEnvReset = 0x3F2EE0, g_rvLoopSlot = 0x16FF3D8, g_rvLoopFn = 0xF41370;
 static bool g_uiExeOk, g_loopExeOk;   // 그래픽 탭 / 정밀 리플렉스에 쓸 게임 자리가 있는지
-static std::string g_sigWhy = "아직";
+static std::string g_sigWhy = "아직", g_sigDetail;
+// v1.0.3: 오류 창 감시용 계기
+static std::atomic<uint64_t> g_uiFrameCalls{0}, g_uiDrawn{0};
+static char g_uiStepBuf[192] = "아직 안 불림";   // 그래픽 탭 그리기가 마지막으로 멈춘 곳 (스레드끼리 읽고 써도 깨지지 않게 고정 칸)
+static void UiStep(const std::string &v) { size_t n = std::min(v.size(), sizeof(g_uiStepBuf) - 1); memcpy(g_uiStepBuf, v.c_str(), n); g_uiStepBuf[n] = 0; }
+static int g_gdipStat = -1;
+static std::atomic<int> g_cscCalls{0}, g_cscPass{0};
+static SRWLOCK g_cscLock = SRWLOCK_INIT;
+static std::string g_cscPassWhy;
 static std::vector<int> SigPat(const char *t) {
     std::vector<int> v;
     for (const char *q = t; *q;) {
@@ -329,7 +337,10 @@ static DWORD WINAPI SigSelfCheck(void *) {
     return 0;
 }
 static void ResolveExeSigs() {
+    static SRWLOCK lk = SRWLOCK_INIT;   // 그리기 스레드와 감시 스레드가 같이 부를 수 있음
     static bool done = false;
+    AcquireSRWLockExclusive(&lk);
+    struct Un { SRWLOCK *l; ~Un() { ReleaseSRWLockExclusive(l); } } un{&lk};
     if (done) return;
     done = true;
     if (g_exeOk) {
@@ -344,6 +355,7 @@ static void ResolveExeSigs() {
     g_rvEnvReset = f.rst;   // 0 = 초기화 걸기 안 함
     if (f.lf && f.ls) { g_rvLoopFn = f.lf; g_rvLoopSlot = f.ls; g_loopExeOk = true; }
     g_sigWhy = Fmt("그래픽 탭 %s, 정밀 리플렉스 %s (%.0fms)", g_uiExeOk ? "됨" : "안 됨", g_loopExeOk ? "됨" : "안 됨", f.ms);
+    g_sigDetail = f.r;
     LOG("다른 게임 판 — 게임 자리 찾기: %s →%s", g_sigWhy.c_str(), f.r.c_str());
 }
 template <class T> static bool ReadGame(uintptr_t rva, T &out) {
@@ -361,6 +373,28 @@ static std::string Prologue(const void *fn) {
     return s + "[" + ModOf(fn) + "]";
 }
 static std::string HrStr(HRESULT hr) { return Fmt("0x%08X", (unsigned)hr); }
+// 오류 창용: HRESULT + 윈도우가 주는 뜻 (DXGI 이름은 직접)
+static std::string HrText(HRESULT hr) {
+    const char *n = nullptr;
+    switch ((unsigned)hr) {
+    case 0x887A0001: n = "DXGI_ERROR_INVALID_CALL"; break; case 0x887A0002: n = "DXGI_ERROR_NOT_FOUND"; break;
+    case 0x887A0004: n = "DXGI_ERROR_UNSUPPORTED"; break; case 0x887A0005: n = "DXGI_ERROR_DEVICE_REMOVED"; break;
+    case 0x887A0006: n = "DXGI_ERROR_DEVICE_HUNG"; break; case 0x887A0007: n = "DXGI_ERROR_DEVICE_RESET"; break;
+    case 0x887A0022: n = "DXGI_ERROR_NOT_CURRENTLY_AVAILABLE"; break; case 0x887A002B: n = "DXGI_ERROR_ACCESS_DENIED"; break;
+    case 0x80070005: n = "E_ACCESSDENIED"; break; case 0x80070057: n = "E_INVALIDARG"; break; case 0x8007000E: n = "E_OUTOFMEMORY"; break;
+    case 0x80004005: n = "E_FAIL"; break; case 0x80004001: n = "E_NOTIMPL"; break; case 0x80004002: n = "E_NOINTERFACE"; break;
+    }
+    std::string t = Fmt("0x%08X", (unsigned)hr);
+    if (n) t += std::string(" ") + n;
+    wchar_t b[256] = {};
+    if (FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, (DWORD)hr, 0, b, 255, nullptr)) {
+        std::wstring w(b); while (!w.empty() && (w.back() == L'\n' || w.back() == L'\r' || w.back() == L' ' || w.back() == L'.')) w.pop_back();
+        int m = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr);
+        std::string u(m > 0 ? m - 1 : 0, 0); if (m > 1) WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, &u[0], m, nullptr, nullptr);
+        t += " (" + u + ")";
+    }
+    return t;
+}
 static std::string GuidStr(REFIID g) {
     return Fmt("{%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}", (unsigned long)g.Data1, g.Data2, g.Data3,
                g.Data4[0], g.Data4[1], g.Data4[2], g.Data4[3], g.Data4[4], g.Data4[5], g.Data4[6], g.Data4[7]);
@@ -573,6 +607,7 @@ static std::string g_gpuName, g_gpuDriver;
 static SRWLOCK g_errLock = SRWLOCK_INIT;
 static std::string g_errText;          // 지금까지 모인 오류 (여러 개면 이어 붙임)
 static std::string g_errShown;         // 띄운 코드 |A|B|
+static std::string g_errHead, g_errSub; // 창 위 두 줄: 첫 오류의 코드·요약 / 오류 개수
 static HWND g_errWnd = nullptr;
 static std::atomic<bool> g_errThread{false};
 static std::wstring U2W(const std::string &u) {
@@ -638,7 +673,9 @@ static LRESULT CALLBACK ErrWndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         } else if (LOWORD(w) == 103) DestroyWindow(h);
         return 0;
     case WM_APP + 7: {   // 새 오류가 더해짐
-        std::string t; AcquireSRWLockShared(&g_errLock); t = g_errText; ReleaseSRWLockShared(&g_errLock);
+        std::string t, hd, sub; AcquireSRWLockShared(&g_errLock); t = g_errText; hd = g_errHead; sub = g_errSub; ReleaseSRWLockShared(&g_errLock);
+        SetDlgItemTextW(h, 104, U2W(hd).c_str());
+        SetDlgItemTextW(h, 105, U2W(sub).c_str());
         std::wstring wt = U2W(t);
         for (size_t i = 0; (i = wt.find(L'\n', i)) != std::wstring::npos; i += 2) wt.insert(i, L"\r");
         SetDlgItemTextW(h, 100, wt.c_str());
@@ -668,7 +705,7 @@ static DWORD WINAPI ErrThread(void *) {
     RECT wa; SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
     (void)ErrOwnerWnd;   // 게임 창을 주인으로 두지 않음 (주인이 다른 스레드면 입력 줄이 묶여 게임이 기다릴 수 있음) — 맨 위 + 작업 표시줄에 보임
     HWND owner = nullptr;
-    HWND h = CreateWindowExW(WS_EX_TOPMOST | WS_EX_APPWINDOW, L"SAN14FG_Err", L"프레임 생성 모드 — 오류", WS_CAPTION | WS_SYSMENU | WS_POPUP,
+    HWND h = CreateWindowExW(WS_EX_TOPMOST | WS_EX_APPWINDOW, L"SAN14FG_Err", L"프레임 생성 모드 오류", WS_CAPTION | WS_SYSMENU | WS_POPUP,
                              wa.left + (wa.right - wa.left - W) / 2, wa.top + (wa.bottom - wa.top - H) / 2, W, H, owner, nullptr, g_self, nullptr);
     if (!h) { g_errThread = false; return 0; }
     g_errWnd = h;
@@ -676,8 +713,8 @@ static DWORD WINAPI ErrThread(void *) {
     HFONT f2 = CreateFontW(-S(13), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Malgun Gothic");
     RECT cr; GetClientRect(h, &cr);
     int cw = cr.right, ch = cr.bottom, m = S(16), bh = S(34);
-    HWND t1 = CreateWindowW(L"STATIC", L"프레임 생성 모드에 문제가 생겨 일부 기능이 꺼졌습니다. 게임은 계속 하셔도 됩니다.", WS_CHILD | WS_VISIBLE, m, m, cw - 2 * m, S(22), h, (HMENU)104, g_self, nullptr);
-    HWND t2 = CreateWindowW(L"STATIC", L"아래 내용을 [이 내용 복사]로 복사해 댓글에 붙여 주시면 원인을 바로 찾아 고칩니다.", WS_CHILD | WS_VISIBLE, m, m + S(26), cw - 2 * m, S(20), h, (HMENU)105, g_self, nullptr);
+    HWND t1 = CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_ENDELLIPSIS, m, m, cw - 2 * m, S(22), h, (HMENU)104, g_self, nullptr);
+    HWND t2 = CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_ENDELLIPSIS, m, m + S(26), cw - 2 * m, S(20), h, (HMENU)105, g_self, nullptr);
     int ey = m + S(54), eh = ch - ey - m - bh - S(10);
     HWND e = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL, m, ey, cw - 2 * m, eh, h, (HMENU)100, g_self, nullptr);
     int by = ch - m - bh;
@@ -695,6 +732,7 @@ static DWORD WINAPI ErrThread(void *) {
     g_errThread = false;
     return 0;
 }
+static int g_errCount = 0;
 static void Notice(const char *code, const std::string &msg, int = 0) {
     AcquireSRWLockExclusive(&g_errLock);
     bool dup = g_errShown.find(std::string("|") + code + "|") != std::string::npos;
@@ -702,7 +740,14 @@ static void Notice(const char *code, const std::string &msg, int = 0) {
         g_errShown += std::string("|") + code + "|";
         SYSTEMTIME st; GetLocalTime(&st);
         auto nt = (IMAGE_NT_HEADERS64 *)(g_exeBase + ((IMAGE_DOS_HEADER *)g_exe)->e_lfanew);
-        std::string t = std::string("[프레임 생성 모드 오류 ") + code + "] " + msg + "\n";
+        g_errCount++;
+        std::string sum = msg, det;
+        size_t nl = msg.find('\n');
+        if (nl != std::string::npos) { sum = msg.substr(0, nl); det = msg.substr(nl + 1); }
+        if (g_errCount == 1) g_errHead = std::string("[") + code + "] " + sum;
+        g_errSub = g_errCount == 1 ? "아래 내용 전체가 원인 확인용입니다 — [이 내용 복사]" : Fmt("오류 %d개 — 아래 내용 전체를 [이 내용 복사]", g_errCount);
+        std::string t = std::string("[프레임 생성 모드 오류 ") + code + "] " + sum + "\n";
+        if (!det.empty()) { t += det; if (det.back() != '\n') t += "\n"; }
         t += std::string("· 모드: ") + LAYER_VERSION + "\n";
         t += Fmt("· 게임 판: %s (실행 파일 %08X)\n", g_exeOk ? "11월 5일 업데이트판" : "다른 판", (unsigned)nt->FileHeader.TimeDateStamp);
         t += "· 윈도우: " + WinVerStr() + "\n";
@@ -721,6 +766,7 @@ static void Notice(const char *code, const std::string &msg, int = 0) {
     else if (!g_errThread.exchange(true)) { HANDLE th = CreateThread(nullptr, 0, ErrThread, nullptr, 0, nullptr); if (th) CloseHandle(th); else g_errThread = false; }
 }
 static void NoticeTick() {}
+static std::string ErrSwapStr();   // 아래
 // v1.0.2: 셰이더 컴파일러 — 윈도우 것이 없으면 게임 폴더 것(삼국지14 가 d3dcompiler_46 을 같이 깖)
 static HMODULE LoadCompiler() {
     static HMODULE m = nullptr;
@@ -959,6 +1005,11 @@ struct PxLk { PxLk() { AcquireSRWLockExclusive(&g_pxLock); } ~PxLk() { ReleaseSR
 static void *g_vt[64];
 static Proxy *volatile g_px;
 static HWND ErrOwnerWnd() { Proxy *p = g_px; return p ? p->hwnd : nullptr; }
+static std::string ErrSwapStr() {
+    Proxy *p = g_px;
+    if (!p) return Fmt("· 게임 화면판: 못 가져옴 (화면판 만들기 받은 %d번, 넘긴 %d번)", g_cscCalls.load(), g_cscPass.load());
+    return Fmt("· 게임 화면판: 가져옴, 방식 %s%s", p->mode == 1 ? "DX12" : "지금 방식(DX11)", p->mode == 1 ? "" : (" — " + p->noB).c_str());
+}
 static std::string ErrScreenStr() {
     Proxy *p = g_px;
     if (!p) return "· 게임 화면: 아직 못 받음 (게임 화면판을 우리 쪽으로 못 가져옴)\n";
@@ -1345,7 +1396,9 @@ static bool SwitchToB(Proxy *p) {
     if (FAILED(hr)) {
         HRESULT h2 = CreateNative(p);
         LOG("DX12 화면판을 끝내 못 만들어 지금 방식으로 되돌림 (%s)", HrStr(h2).c_str());
-        Notice("E-DX12-SWAP", "DX12 화면을 못 만들어 이 모드 기능이 꺼져 있습니다 (" + HrStr(hr) + ", 게임은 원래대로 돎)");
+        Notice("E-DX12-SWAP", "DX12 화면판을 못 만듦 — 프레임 생성·DLSS·HDR 꺼짐\n· DX12 화면판 만들기 20번 실패, 마지막 결과: " + HrText(hr) +
+                                  "\n· 지금 방식(DX11) 화면판으로 되돌림: " + HrText(h2) + Fmt("\n· 게임 화면판: %ux%u 형식 %d 버퍼 %u 플래그 0x%x, 전체 화면 %d",
+                                  p->desc.BufferDesc.Width, p->desc.BufferDesc.Height, (int)p->desc.BufferDesc.Format, p->desc.BufferCount, p->desc.Flags, (int)fs));
         return false;
     }
     p->mode = 1;
@@ -1439,6 +1492,7 @@ static HRESULT PresentB(Proxy *p, UINT sync, UINT flags, double *presUs) {
     if (!var || !p->nbuf) {
         static std::atomic<int> n{0};
         if (n++ < 5) LOG("경고: DX12 넘기기에 가짜 화면/화면판 버퍼가 없음 — 복사 없이 넘김");
+        UiStep(Fmt("DX12 넘기기에 화면 버퍼가 없어 그리기 건너뜀 (방식 %d, 버퍼 %u)", var, p->nbuf));
         int64_t t = Qpc();
         HRESULT hr = p->presFn((IDXGISwapChain *)Hooked(p), sync, flags);
         *presUs = TicksMs(Qpc() - t) * 1000.0;
@@ -2071,7 +2125,7 @@ static HRESULT MakeProxy(IDXGIFactory *f, IUnknown *dev, const DXGI_SWAP_CHAIN_D
         return ((PFN_CSC)g_hCSC.tramp)(f, dev, &d, pp);
     }
     LOG("대리 화면판 준비됨: %s, DX12 가능=%d %s", DescStr(p->desc).c_str(), p->canB, p->canB ? "" : p->noB.c_str());
-    if (!p->canB) Notice("E-DX12-NO", "DX12 로 바꿀 수 없어 이 모드 기능이 꺼져 있습니다 (" + p->noB + ")");
+    if (!p->canB) Notice("E-DX12-NO", "DX12 로 바꿀 수 없음 — 프레임 생성·DLSS·HDR 꺼짐\n· 까닭: " + p->noB + "\n· 게임 화면판: " + DescStr(p->desc));
     *pp = (IDXGISwapChain *)p;
     g_px = p;
     bool exp = false;
@@ -2092,9 +2146,14 @@ static bool SameDevice(IUnknown *u) {
 static HRESULT STDMETHODCALLTYPE Hk_CreateSwapChain(IDXGIFactory *f, IUnknown *dev, DXGI_SWAP_CHAIN_DESC *desc, IDXGISwapChain **pp) {
     PFN_CSC o = (PFN_CSC)g_hCSC.tramp;
     if (IsInside() || !g_L.ok || !dev || !desc || !pp) return o(f, dev, desc, pp);
+    g_cscCalls++;
     bool same = SameDevice(dev);
     bool stack = g_exeOk && StackHas(g_exeBase + kRetGameSwap);
     if (!same && !stack) {
+        g_cscPass++;
+        AcquireSRWLockExclusive(&g_cscLock);
+        if (g_cscPassWhy.size() < 400) g_cscPassWhy += Fmt("%s%s(%ux%u)", g_cscPassWhy.empty() ? "" : ", ", ModOf(RET).c_str(), desc->BufferDesc.Width, desc->BufferDesc.Height);
+        ReleaseSRWLockExclusive(&g_cscLock);
         static std::atomic<int> n{0};
         if (n++ < 6) LOG("다른 화면판 만들기 (게임 것 아님, 부른 곳 %s) → 그대로", ModOf(RET).c_str());
         return o(f, dev, desc, pp);
@@ -2124,7 +2183,7 @@ static bool InitLink(ID3D11Device *d, ID3D11DeviceContext *c) {
     L.dev = d; d->AddRef();
     if (c) { c->AddRef(); L.imm = c; } else d->GetImmediateContext(&L.imm);
     auto fail = [&](const std::string &w) { L.why = w; LOG("DX12 준비 실패: %s → 게임은 지금 방식 그대로", w.c_str());
-        Notice("E-DX12-INIT", "DX12 준비를 못 해 이 모드 기능(프레임 생성·DLSS·HDR·그래픽 탭)이 꺼져 있습니다: " + w); return false; };
+        Notice("E-DX12-INIT", "DX12 준비 실패 — 프레임 생성·DLSS·HDR·그래픽 탭 꺼짐\n· 실패한 단계: " + w); return false; };
     if (FAILED(d->QueryInterface(__uuidof(ID3D11Device5), (void **)&L.dev5))) return fail("ID3D11Device5 없음");
     if (FAILED(L.imm->QueryInterface(__uuidof(ID3D11DeviceContext4), (void **)&L.imm4))) return fail("ID3D11DeviceContext4 없음");
     if (FAILED(L.imm->QueryInterface(__uuidof(ID3D11DeviceContext3), (void **)&L.imm3))) return fail("ID3D11DeviceContext3 없음");
@@ -4075,6 +4134,44 @@ static DWORD WINAPI TestThread(void *) {
 }
 
 // ---------------------------------------------------------------- 시작
+// v1.0.3: 감시 — 아무 표시 없이 기능이 빠지는 경우를 잡아 오류 창으로 (0.5초마다 포인터 하나 읽는 정도, 게임 스레드와 무관)
+static DWORD WINAPI WatchThread(void *) {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    double t0 = TicksMs(Qpc() - g_t0), openAt = -1;
+    uint64_t drawnAtOpen = 0, frameAtOpen = 0;
+    bool devChecked = false;
+    for (;;) {
+        Sleep(500);
+        double t = TicksMs(Qpc() - g_t0) - t0;
+        if (!devChecked && t > 90000) {   // 게임이 켜지고 1분 반: 모드가 게임 화면을 잡았는지
+            devChecked = true;
+            if (g_devCalls.load() == 0)
+                Notice("E-DEV-MISS", "게임 그래픽 장치를 못 받음 — 모드가 게임에 안 끼어듦(프레임 생성·그래픽 탭 없음)\n· D3D11CreateDevice 받은 횟수: 0\n· 시스템 d3d11: " +
+                                         std::string(GetModuleHandleW(g_sysD3D.c_str()) ? "올라와 있음" : "안 올라옴") + "\n· 게임 폴더 d3d11.dll: " + (GameHas(L"d3d11.dll") ? "있음" : "없음"));
+            else if (g_L.ok && !ErrOwnerWnd()) {
+                std::string pw; AcquireSRWLockShared(&g_cscLock); pw = g_cscPassWhy; ReleaseSRWLockShared(&g_cscLock);
+                Notice("E-SWAP-MISS", Fmt("게임 화면판을 못 가져옴 — 프레임 생성·그래픽 탭 없음\n· 화면판 만들기 받은 횟수 %d, 게임 것이 아니라고 보고 넘긴 횟수 %d", g_cscCalls.load(), g_cscPass.load()) +
+                                          "\n· 넘긴 것(부른 곳·크기): " + (pw.empty() ? std::string("없음") : pw) + Fmt("\n· 장치 만들기 받은 횟수 %d", g_devCalls.load()));
+            }
+        }
+        // 환경설정이 열렸는데 그래픽 탭이 안 그려지면
+        if (!g_exeOk) ResolveExeSigs();
+        void **slot = (void **)(g_exeBase + g_rvEnvState);
+        bool open = (g_exeOk || g_uiExeOk) && Readable(slot, 8) && *slot != nullptr;
+        if (!open) { openAt = -1; continue; }
+        Proxy *wp = g_px;
+        uint64_t fn = wp ? wp->frameNo : 0;
+        if (openAt < 0) { openAt = t; drawnAtOpen = g_uiDrawn.load(); frameAtOpen = fn; continue; }
+        bool presenting = !wp || fn - frameAtOpen >= 30;   // 화면판을 못 가져왔으면 그 자체가 문제 / 가져왔으면 그 사이 넘기기가 있어야 판정
+        if (t - openAt > 2500 && presenting && g_uiDrawn.load() == drawnAtOpen) {
+            std::string step = g_uiStepBuf;
+            Notice("E-UI-NODRAW", "환경설정이 열렸는데 그래픽 탭이 안 그려짐\n· 그래픽 탭 그리기: 불린 횟수 " + std::to_string(g_uiFrameCalls.load()) + ", 마지막으로 멈춘 곳: " + step +
+                                      "\n" + ErrSwapStr() + "\n· 게임 판 자리: " + g_sigWhy + Fmt("\n· 환경설정 상태 칸: 실행 파일+0x%llX = %p", (unsigned long long)g_rvEnvState, *slot));
+            openAt = 1e300;   // 한 번만
+        }
+    }
+    return 0;
+}
 BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID reserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(h);
@@ -4113,6 +4210,7 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID reserved) {
                                 FILE_ATTRIBUTE_NORMAL, nullptr);
         LOG("삼국지14 DLSS 모드 층 %s (9단계 HDR + 7단계 FSR + 8단계 업스케일) — 게임 판 확인 %s (exe %s)", LAYER_VERSION, g_exeOk ? "맞음" : "다름", W2U(exe).c_str());
         g_vehHandle = AddVectoredExceptionHandler(1, CrashVeh);
+        { HANDLE th = CreateThread(nullptr, 0, WatchThread, nullptr, 0, nullptr); if (th) CloseHandle(th); }   // v1.0.3: 감시
         {
             std::wstring d = g_gameDir + L"SAN14_DLSS\\";
             auto has = [&](const wchar_t *f) { return GetFileAttributesW((d + f).c_str()) != INVALID_FILE_ATTRIBUTES; };

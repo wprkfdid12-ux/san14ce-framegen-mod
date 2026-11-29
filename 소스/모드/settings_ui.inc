@@ -512,7 +512,8 @@ static bool UiGdipInit() {
     if (g_gdipTried) return g_gdipOk;
     g_gdipTried = true;
     GdiplusStartupInput si;
-    g_gdipOk = GdiplusStartup(&g_gdipTok, &si, nullptr) == Ok;
+    g_gdipStat = (int)GdiplusStartup(&g_gdipTok, &si, nullptr);
+    g_gdipOk = g_gdipStat == Ok;
     LOG("12단계: GDI+ %s", g_gdipOk ? "준비" : "실패");
     return g_gdipOk;
 }
@@ -860,6 +861,8 @@ struct UiPipe {
     ID3D11Texture2D *tmp = nullptr; ID3D11RenderTargetView *tmpRtv = nullptr; bool gamma = false;
 };
 static UiPipe g_up;
+static std::string g_upWhy = "아직";   // v1.0.3: 오류 창용
+static HRESULT g_upRtvHr = S_OK;
 static bool UiPipeInit() {
     if (g_up.ok) return true;
     if (g_up.tried) return false;
@@ -867,17 +870,17 @@ static bool UiPipeInit() {
     HMODULE m = LoadCompiler();
     typedef HRESULT(WINAPI * PFN_Compile)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO *, ID3DInclude *, LPCSTR, LPCSTR, UINT, UINT, ID3DBlob **, ID3DBlob **);
     auto comp = m ? (PFN_Compile)GetProcAddress(m, "D3DCompile") : nullptr;
-    if (!comp) return false;
+    if (!comp) { g_upWhy = m ? "D3DCompile 함수 없음" : "셰이더 컴파일러(d3dcompiler_47/46)를 못 찾음"; return false; }
     ID3DBlob *bv = nullptr, *bp = nullptr, *err = nullptr;
-    if (FAILED(comp(kUiHlsl, sizeof(kUiHlsl) - 1, "san14_ui", nullptr, nullptr, "VS", "vs_5_0", 0, 0, &bv, &err))) { LOG("12단계 VS 컴파일 실패: %s", err ? (char *)err->GetBufferPointer() : ""); SafeRel(err); return false; }
+    if (FAILED(comp(kUiHlsl, sizeof(kUiHlsl) - 1, "san14_ui", nullptr, nullptr, "VS", "vs_5_0", 0, 0, &bv, &err))) { g_upWhy = std::string("VS 컴파일 실패: ") + (err ? (char *)err->GetBufferPointer() : "?"); LOG("12단계 VS 컴파일 실패: %s", err ? (char *)err->GetBufferPointer() : ""); SafeRel(err); return false; }
     SafeRel(err);
-    if (FAILED(comp(kUiHlsl, sizeof(kUiHlsl) - 1, "san14_ui", nullptr, nullptr, "PS", "ps_5_0", 0, 0, &bp, &err))) { LOG("12단계 PS 컴파일 실패: %s", err ? (char *)err->GetBufferPointer() : ""); SafeRel(err); SafeRel(bv); return false; }
+    if (FAILED(comp(kUiHlsl, sizeof(kUiHlsl) - 1, "san14_ui", nullptr, nullptr, "PS", "ps_5_0", 0, 0, &bp, &err))) { g_upWhy = std::string("PS 컴파일 실패: ") + (err ? (char *)err->GetBufferPointer() : "?"); LOG("12단계 PS 컴파일 실패: %s", err ? (char *)err->GetBufferPointer() : ""); SafeRel(err); SafeRel(bv); return false; }
     SafeRel(err);
     bool ok = SUCCEEDED(g_L.dev->CreateVertexShader(bv->GetBufferPointer(), bv->GetBufferSize(), nullptr, &g_up.vs)) &&
               SUCCEEDED(o_CreatePS ? o_CreatePS(g_L.dev, bp->GetBufferPointer(), bp->GetBufferSize(), nullptr, &g_up.ps)
                                    : g_L.dev->CreatePixelShader(bp->GetBufferPointer(), bp->GetBufferSize(), nullptr, &g_up.ps));
     SafeRel(bv); SafeRel(bp);
-    if (!ok) return false;
+    if (!ok) { g_upWhy = "셰이더 만들기(CreateVertex/PixelShader) 실패"; return false; }
     D3D11_BUFFER_DESC bd = {}; bd.ByteWidth = 64; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     D3D11_BLEND_DESC bl = {};
     bl.RenderTarget[0].BlendEnable = TRUE;
@@ -890,6 +893,7 @@ static bool UiPipeInit() {
     ok = SUCCEEDED(g_L.dev->CreateBuffer(&bd, nullptr, &g_up.cb)) && SUCCEEDED(g_L.dev->CreateBlendState(&bl, &g_up.bs)) &&
          SUCCEEDED(g_L.dev->CreateSamplerState(&sd, &g_up.ss)) && SUCCEEDED(g_L.dev->CreateRasterizerState(&rd, &g_up.rs));
     g_up.ok = ok;
+    if (!ok) g_upWhy = "버퍼·블렌드·샘플러·래스터 상태 만들기 실패";
     LOG("12단계: 그리기 준비 %s", ok ? "끝" : "실패");
     return ok;
 }
@@ -902,7 +906,7 @@ static bool UiRtv(ID3D11Texture2D *bb) {
     rv.Format = d.Format;
     if (d.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS) rv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     if (d.Format == DXGI_FORMAT_B8G8R8A8_TYPELESS) rv.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-    if (FAILED(g_L.dev->CreateRenderTargetView(bb, &rv, &g_up.rtv))) { LOG("12단계: 화면 그림판 보기 실패 (형식 %d)", (int)d.Format); return false; }
+    if (FAILED(g_upRtvHr = g_L.dev->CreateRenderTargetView(bb, &rv, &g_up.rtv))) { LOG("12단계: 화면 그림판 보기 실패 (형식 %d)", (int)d.Format); return false; }
     g_up.rtvOf = bb;
     g_up.srgb = rv.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || rv.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
     SafeRel(g_up.tmpRtv); SafeRel(g_up.tmp); g_up.gamma = false;
@@ -937,12 +941,15 @@ static void UiDrawTex(ID3D11DeviceContext *c, UiTex &t, float s, float ox, float
 static uint32_t g_uiLastVerList = 0;
 static float g_uiLastScroll = -1;
 static void UiFrame(Proxy *p) {
+    g_uiFrameCalls++;
     ResolveExeSigs();   // v1.0.1: 다른 게임 판이면 여기서 한 번 자리 찾기
     if (!g_uiExeOk) {
         auto nt = (IMAGE_NT_HEADERS64 *)(g_exeBase + ((IMAGE_DOS_HEADER *)g_exe)->e_lfanew);
-        Notice("E-VER", Fmt("이 게임 판(실행 파일 %08X)에서 그래픽 탭 자리를 못 찾아 탭을 넣지 못했습니다. 다른 기능은 설정 파일대로 돎", (unsigned)nt->FileHeader.TimeDateStamp), 40);
+        Notice("E-VER", Fmt("이 게임 판에서 그래픽 탭 자리를 못 찾아 탭을 못 넣음\n· 실행 파일: 도장 %08X, 크기 0x%X (11월 5일판은 6AD06F53 / 0x2A02000)\n· 자리 찾기: %s\n· 찾은 결과:%s",
+                            (unsigned)nt->FileHeader.TimeDateStamp, (unsigned)nt->OptionalHeader.SizeOfImage, g_sigWhy.c_str(), g_sigDetail.c_str()));
+        UiStep("게임 판 자리를 못 찾아 그리지 않음"); return;
     }
-    if (!g_uiExeOk || !p || !p->fake) return;
+    if (!p || !p->fake) { UiStep("게임 화면(가짜 화면판) 없음"); return; }
     GaStart();   // 게임 그림·글꼴 읽기 (처음 한 번, 낮은 우선순위 스레드)
     void *st = *(void **)(g_exeBase + g_rvEnvState);
     bool open = st != nullptr;
@@ -963,7 +970,7 @@ static void UiFrame(Proxy *p) {
         g_ui.verList++; UiSave();
         LOG("12단계 R5: 시험 뒤 설정 되돌림");
     }
-    if (!open) return;
+    if (!open) { UiStep("환경설정 닫힘(정상)"); return; }
     g_ui.frames++;
     {   // 아래 버튼(결정·뒤로·초기화) 처리 중 = 게임 확인 창이 뜰 수 있음 → 우리 판 숨김
         bool dlg = *(int *)((uint8_t *)st + 0x4A0) != 0;
@@ -980,14 +987,14 @@ static void UiFrame(Proxy *p) {
     if (g_ui.active) {   // 게임이 창을 다시 보이게 하면(초기화 등) 다시 숨김
         for (int i = 0; i < 3; i++) { void *w = *UiWins(st, i); if (UiWinVisible(w)) { UiSetVisible(w, 0); g_ui.hideFix++; } }
     }
-    if (!UiGdipInit()) { Notice("E-UI-GDIP", "그래픽 탭을 그릴 GDI+ 를 못 켰습니다"); return; }
-    if (!UiPipeInit()) { Notice("E-UI-SHADER", "그래픽 탭 셰이더를 못 만들었습니다 (셰이더 컴파일러 없음 또는 실패)"); return; }
+    if (!UiGdipInit()) { Notice("E-UI-GDIP", Fmt("그래픽 탭 그리기 준비 실패 (GDI+)\n· GdiplusStartup 결과: %d", (int)g_gdipStat)); UiStep("GDI+ 실패"); return; }
+    if (!UiPipeInit()) { Notice("E-UI-SHADER", "그래픽 탭 셰이더를 못 만듦\n· 까닭: " + g_upWhy); UiStep("셰이더 실패: " + g_upWhy); return; }
     D3D11_TEXTURE2D_DESC bd; p->fake->GetDesc(&bd);
-    if (!UiRtv(p->fake)) { Notice("E-UI-RTV", Fmt("게임 화면(형식 %d)에 그래픽 탭을 그릴 수 없습니다", (int)bd.Format)); return; }
+    if (!UiRtv(p->fake)) { Notice("E-UI-RTV", Fmt("게임 화면에 그래픽 탭을 그릴 판을 못 만듦\n· 게임 화면 형식 %d, %ux%u, 결과 %s", (int)bd.Format, bd.Width, bd.Height, HrText(g_upRtvHr).c_str())); UiStep("화면 그림판 보기 실패"); return; }
     UINT bbW = bd.Width, bbH = bd.Height;
     g_uiBbW = bbW; g_uiBbH = bbH;
     float s = std::min(bbW / 1920.f, bbH / 1080.f), ox = (bbW - 1920.f * s) / 2, oy = (bbH - 1080.f * s) / 2;
-    if (s < 0.25f) return;   // 창이 너무 작음(최소화 등)
+    if (s < 0.25f) { UiStep(Fmt("게임 화면이 너무 작음 %ux%u", bbW, bbH)); return; }   // 창이 너무 작음(최소화 등)
     bool sr = g_up.srgb && !g_up.gamma;   // 감마 합치기면 우리 텍스처도 UNORM (GDI+ 값 그대로)
     g_uiOx = ox;
     // 게임 그림을 다 읽었으면 다시 그림
@@ -1095,6 +1102,7 @@ static void UiFrame(Proxy *p) {
     for (auto &v : ortv) SafeRel(v);
     SafeRel(odsv); SafeRel(ods); SafeRel(obs); SafeRel(ors); SafeRel(oil); SafeRel(ops); SafeRel(ovs); SafeRel(ogs);
     SafeRel(ovcb); SafeRel(opcb); SafeRel(osrv); SafeRel(oss);
+    g_uiDrawn++; UiStep("그림");
 }
 static std::string UiStatStr() {
     int gs = g_ga.state.load();
