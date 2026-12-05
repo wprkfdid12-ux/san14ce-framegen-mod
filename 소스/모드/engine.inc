@@ -597,9 +597,17 @@ static void EngAsyncSet(int v) {   // 설정 탭
 static void EngApplyAll() { EngLockApply(); EngSliceApply(); EngBarApply(); }
 // 설정 탭 '엔진 성능 향상' 하나 — 7가지를 한꺼번에 (E10 은 늘 끔)
 static std::atomic<int> g_engAllWant{1};
+static std::atomic<int> g_engStartOff{0};   // v1.1.1: 끈 채로 시작해서 아무것도 안 걺 (켜도 다음 실행부터)
+static std::atomic<int> g_engThreadUp{0};   // v1.1.1: 엔진 스레드가 켬으로 시작함 (그 전엔 설정 파일을 읽어도 게임 코드에 손대지 않음)
 static void EngAllSet(int v) {
     v = v ? 1 : 0;
     if (g_engAllWant.exchange(v) == v) return;   // 바뀐 게 없으면 아무것도 안 함 — 시작 때 설정 파일을 읽을 때도 여기서 끝나 튕김 표시가 그대로 남음
+    if (g_engStartOff.load() || !g_engThreadUp.load()) {   // v1.1.1: 끈 채로 시작한 실행(또는 시작 때 설정 파일 읽기) — 바람만 바꿔 둠, 게임 코드엔 손 안 댐
+        g_engSliceWant = v ? 3 : 0; g_engPrepWant = v; g_engHopWant = v; g_engPaceWant = v; g_engBarWant = v;
+        if (v) { EngAsyncSet(1); EngOvSet(1); } else { g_engAsyncWant = 0; g_engOvWant = 0; }
+        LOG("14단계 엔진: 엔진 성능 향상 %s (%s)", v ? "켬" : "끔", g_engStartOff.load() ? "설정 탭 — 끈 채로 시작한 실행이라 다음 실행부터" : "시작 때 설정 파일 — 게임 코드엔 아직 손 안 댐");
+        return;
+    }
     g_engSliceWant = v ? 3 : 0; g_engSliceFitMs = 8; EngSliceApply();
     g_engPrepWant = v; g_engHopWant = v; g_engPaceWant = v;
     g_engBarWant = v; EngBarApply();
@@ -612,6 +620,16 @@ static DWORD WINAPI EngThread(void *) {   // 1초마다: E2 몫 함수 확인·�
     bool lockDone = false;
     for (int t = 0; t < 600; t++) {
         Sleep(1000);
+        if (t == 0 && !g_engAllWant.load()) {   // v1.1.1: 설정 탭에서 끈 채로 켬 → 게임 코드에 아무것도 안 걺 (원작 그대로 — 다른 모드와 부딪히는지 가려 볼 때)
+            g_engStartOff = 1;
+            g_engSliceOk = 0; g_engAsyncOk = 0; g_engHopOk = 0; g_engPaceOk = 0; g_engPrepOk = 0; g_engBarOk = 0; g_engUpOk = 0; g_engOvOk = 0;
+            LOG("14단계 엔진: '엔진 성능 향상' 끔으로 시작 — 게임 코드에 아무것도 걸지 않음 (원작 그대로 · 켜면 다음 실행부터)");
+            return 0;
+        }
+        if (t == 0) {
+            g_engThreadUp = 1;
+            // 시작 때 설정 파일이 바꾼 바람을 이제 적용 (끔이 아니니 기본값 그대로 — 몫 함수는 아래 EngSliceApply 가 확인하며 씀)
+        }
         if (!lockDone && EngLockApply() >= 2) lockDone = true;
         if (g_engSliceOk.load() < 0) EngSliceApply();
         if (g_engAsyncOk.load() < 0) EngAsyncInstall();

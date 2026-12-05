@@ -42,12 +42,31 @@ static const wchar_t *WhySr(int o) {
     if (!g_sr.supported && o > 0) return L"DLSS 업스케일은 RTX 20 이상 엔비디아 그래픽카드에서만 쓸 수 있습니다.";
     return nullptr;
 }
+// v1.1.1 (2026-12-06 제보: FSR 에서 2배가 회색) — 프레임 생성을 못 고르는 진짜 까닭. 예전엔 늘 '이 그래픽카드에서는…' 한 줄이라 원인을 못 가렸음
+//  돌려주는 글은 까닭마다 따로 둔 정적 문자열 (설명 칸이 글 주소로 바뀜을 알아봄)
+static const wchar_t *FgUnavailWhy() {
+    static std::wstring c[8];
+    int k = g_fsrFail;
+    if (!k && g_fgBackend == 0 && g_fgBackendWant.load() == 1) k = 6;   // DLSS 를 골랐는데 DLSS 프레임 생성이 안 되고 FSR 도 못 씀
+    if (k < 1 || k > 6) return L"이 그래픽카드에서는 프레임 생성을 쓸 수 없습니다.";
+    if (c[k].empty()) {
+        switch (k) {
+        case 1: c[k] = L"지난번 FSR 실행이 일찍 끝나서(튕김 의심) 이번만 껐습니다. 다음에 켤 때 다시 켭니다."; break;
+        case 2: c[k] = L"FSR이 두 번 연속 일찍 끝나 꺼 뒀습니다. 방식에서 FSR을 누르고 게임을 다시 켜 주세요."; break;
+        case 3: c[k] = L"FSR 파일이 없습니다. 설치기에서 [파일 검사]를 눌러 주세요."; break;
+        case 4: c[k] = U2W(Fmt("FSR 파일을 불러오지 못했습니다(오류 %u). 설치기에서 [파일 검사]를 눌러 주세요.", g_fsrFailCode)); break;
+        case 5: c[k] = U2W(Fmt("FSR을 켜지 못했습니다(코드 0x%08X). 게임 켤 때 뜬 오류 창을 알려 주세요.", g_fsrFailCode)); break;
+        case 6: c[k] = L"이 그래픽카드는 DLSS 프레임 생성이 안 됩니다. 프레임 생성 방식을 FSR로 바꿔 주세요."; break;
+        }
+    }
+    return c[k].c_str();
+}
 static UiItem g_uiItems[] = {
     {"fg", L"프레임 생성", 7, {L"끔", L"2배", L"3배", L"4배", L"5배", L"6배", L"자동"}, 1, 0,
      L"AI가 만든 그림을 끼워 넣어 화면을 부드럽게 합니다. 반응은 조금(2배 약 10ms) 늦어집니다.\n3배 이상은 RTX 50에서 됩니다. 자동은 화면 프레임 제한에 맞춰 배수를 스스로 바꿉니다.",
      [] { return std::max(0, std::min(6, g_fgWant.load())); }, [](int v) { g_fgWant = v; },
      [](int o) -> const wchar_t * {
-         if (o >= 1 && !FgAvail()) return L"이 그래픽카드에서는 프레임 생성을 쓸 수 없습니다.";
+         if (o >= 1 && !FgAvail()) return FgUnavailWhy();
          if (o == 6 && g_fgBackend == 2) return L"FSR 프레임 생성에는 자동 배수가 없습니다.";
          if (o >= 2 && g_fgBackend == 2) return L"FSR 프레임 생성은 2배까지입니다.";
          int gm = g_fg.genMax.load();
@@ -63,7 +82,12 @@ static UiItem g_uiItems[] = {
      L"DLSS는 RTX 40 이상, FSR은 그 밖의 그래픽카드용입니다.\n바꾸면 게임을 다시 켜야 적용됩니다.",
      [] { int w = g_fgBackendWant.load(); return w == 2 ? 1 : w == 1 ? 0 : (g_fgBackend == 2 ? 1 : 0); },
      [](int v) { g_fgBackendWant = v == 1 ? 2 : 1; },
-     [](int o) -> const wchar_t * { return (o == 0 && !g_fg.dlssgOk) ? L"DLSS 프레임 생성은 RTX 40 이상에서만 쓸 수 있습니다." : nullptr; }},
+     [](int o) -> const wchar_t * {
+         if (o != 0 || g_fg.dlssgOk) return nullptr;
+         // v1.1.1: FSR 을 골라 DLSS 프레임 생성을 안 올렸을 뿐이면 '지원 안 함'이 아님 — RTX 40 이상(엔비디아 장치 번호 0x2600~)은 DLSS 로 돌아갈 수 있게
+         //  (예전엔 RTX 4080 도 FSR 을 고른 뒤엔 DLSS 칸이 회색이라 그래픽 탭으로는 못 돌아왔음. 혹시 안 되는 카드여도 다음 실행 때 FSR 로 저절로 넘어감)
+         if (g_dlssgSkipped && g_gpuVendor == 0x10DE && g_gpuDevId >= 0x2600) return nullptr;
+         return L"DLSS 프레임 생성은 RTX 40 이상에서만 쓸 수 있습니다."; }},
     {"reflex", L"리플렉스", 2, {L"끔", L"켬"}, 1, 0,
      L"키보드·마우스 반응 지연을 줄입니다.\n프레임 생성을 켜면 늘 켜집니다.",
      [] { return g_simNoReflex.load() ? 0 : 1; }, [](int v) { g_simNoReflex = v ? 0 : 1; },
@@ -114,7 +138,7 @@ static UiItem g_uiItems[] = {
     // 14단계 엔진 성능 향상: 항목마다 켬·끔을 두지 않고 하나로 묶음 (2026-12-05 본인 결정 — 받아 쓰는 사람이 어지럽지 않게, 설치하면 켜진 채로).
     //  끄면 7가지 모두 원작대로, 켜면 7가지 모두 켜고 지난번 튕겨서 저절로 꺼진 것도 다시 켬. '그리기 자료 올리기 빠르게'(E10)는 R43 판정으로 늘 끔.
     {"eng_all", L"엔진 성능 향상", 2, {L"끔", L"켬"}, 1, 0,
-     L"턴이 넘어갈 때 몰리는 계산을 화면과 따로 돌려 끊김을 줄이고, 컴퓨터 세력 차례를 더 빨리 넘깁니다. 계산 결과는 원작 그대로입니다.\n문제가 생겼을 때만 끄십시오. 다시 켜면 튕겨서 저절로 꺼졌던 부분도 함께 켜집니다.",
+     L"턴이 넘어갈 때 몰리는 계산을 화면과 따로 돌려 끊김을 줄이고, 컴퓨터 세력 차례를 더 빨리 넘깁니다. 계산 결과는 원작 그대로입니다.\n문제가 생겼을 때만 끄십시오. 끈 채로 게임을 다시 켜면 엔진은 원작 그대로 돕니다.",
      [] { return g_engAllWant.load(); }, [](int v) { EngAllSet(v); },
      [](int o) -> const wchar_t * { return (o > 0 && !g_exeOk) ? L"11월 5일 업데이트판에서만 쓸 수 있습니다." : nullptr; }},
     {"al2", L"안티랙 2", 2, {L"끔", L"켬"}, 1, 0,
@@ -355,6 +379,14 @@ static void UiSetHelpRow(int r, const wchar_t *why) {
 static void UiChange(int r, int o) {
     UiItem &it = g_uiItems[r];
     if (UiWhy(it, o)) { UiSetHelpRow(r, UiWhy(it, o)); return; }
+    // v1.1.1: 프레임 생성 방식에서 FSR 을 (다시) 누름 → 튕김 지킴이 표시를 지워 다음 실행 때 FSR 을 처음부터 다시 씀 (이미 FSR 이어도)
+    if (!strcmp(it.key, "fg_backend") && o == 1) {
+        bool reset = FsrGuardReset();
+        if (it.get() == o) {
+            if (reset || g_fsrFail == 1 || g_fsrFail == 2) { g_ui.helpRow = r; g_ui.helpWhy = L"프레임 생성 방식은 FSR 그대로 — 다음에 게임을 켤 때 FSR을 다시 켭니다."; g_ui.verHelp++; }
+            return;
+        }
+    }
     if (it.get() == o) return;
     it.set(o);
     // 묶인 규칙: 프레임 생성을 켜면 리플렉스도 켬
@@ -365,6 +397,7 @@ static void UiChange(int r, int o) {
     g_ui.verList++;
     UiSetHelpRow(r, nullptr);
     if (!strcmp(it.key, "fg_backend")) { g_ui.helpWhy = L"프레임 생성 방식은 게임을 다시 켜면 바뀝니다."; g_ui.verHelp++; }
+    if (!strcmp(it.key, "eng_all") && g_engStartOff.load()) { g_ui.helpWhy = o ? L"엔진 성능 향상은 게임을 다시 켜면 켜집니다." : L"엔진 성능 향상은 지금도 꺼져 있습니다(원작 그대로)."; g_ui.verHelp++; }
     UiSave();
 }
 // 초기화: 모든 줄을 기본값으로 (기본값을 이 PC 에서 못 고르면 고를 수 있는 첫 칸), 바로 적용·저장
@@ -421,7 +454,10 @@ static void UiHandle(const UiEvent &e) {
         }
         if (hs != g_ui.hoverSb) { g_ui.hoverSb = hs; g_ui.verSb++; }
         if (r >= 0) {
-            UiSetHelpRow(r, UiAllDisabled(g_uiItems[r]) ? UiWhy(g_uiItems[r], 0) : nullptr);
+            // v1.1.1: 회색 버튼에 마우스만 올려도 까닭이 아래 설명 칸에 뜸 (예전엔 눌러야 떴음 — 본인 지적 2026-12-06)
+            const wchar_t *hw = (btn >= 0 && btn < g_uiItems[r].nopt) ? UiWhy(g_uiItems[r], btn) : nullptr;
+            if (!hw && UiAllDisabled(g_uiItems[r])) hw = UiWhy(g_uiItems[r], 0);
+            UiSetHelpRow(r, hw);
             // 마우스 올린 줄이 가려져 있으면 보이게 당김
             float top = r * kRowStep;
             if (top < g_ui.target) UiScrollTo(top);
@@ -793,7 +829,7 @@ static void UiRenderHelp(UiTex &t, float s, bool srgb) {
     sts.assign(lines.size(), TS_HELP);
     if (g_ui.helpWhy) {
         std::wstring wy = std::wstring(L"지금은 고를 수 없습니다: ") + g_ui.helpWhy;
-        if (!wcsncmp(g_ui.helpWhy, L"프레임 생성 방식은", 9)) wy = g_ui.helpWhy;
+        if (!wcsncmp(g_ui.helpWhy, L"프레임 생성 방식은", 9) || !wcsncmp(g_ui.helpWhy, L"엔진 성능 향상은", 8)) wy = g_ui.helpWhy;   // 알림 글 (못 고르는 까닭이 아님)
         std::vector<std::wstring> wl; UiWrap(wy, TS_WHY, kHelpMaxW, wl);
         for (auto &x : wl) { lines.push_back(x); sts.push_back(TS_WHY); }
     }

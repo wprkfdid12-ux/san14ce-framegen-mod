@@ -45,7 +45,7 @@
 #if defined(SAN14_RELEASE) && defined(SAN14_PERF)
 #define LAYER_VERSION "v1.0.5 + 14단계 성능 측정판 (S14-R43 E10 켬/끔 판정 — 20분 · 순마다 번갈아 · 달·해 고르게)"
 #elif defined(SAN14_RELEASE)
-#define LAYER_VERSION "v1.1.0 (S14 정식판 — 엔진 성능 향상)"
+#define LAYER_VERSION "v1.1.1 (S14 정식판 — FSR 막힘 고침)"
 #else
 #define LAYER_VERSION "S13-R5-20261129"
 #endif
@@ -613,6 +613,7 @@ static void SetBanner(const wchar_t *t) {
 // v1.0.2: 오류 창 — 모드 기능이 꺼지는 까닭을 자세히 담은 창. 글자를 고르거나 [이 내용 복사] 로 통째로 복사해 댓글에 붙이게 함.
 //  (게임 안에 그리는 판은 그리기 자체가 고장 난 경우(셰이더·GDI+)에 못 띄우므로, 윈도우 창으로 따로 띄움 — 게임은 그대로 돎)
 static std::string g_gpuName, g_gpuDriver;
+static UINT g_gpuVendor = 0, g_gpuDevId = 0;   // v1.1.1: 그래픽 탭 DLSS 칸 (FSR 을 골라 DLSS 프레임 생성을 안 올렸을 때 RTX 40 이상인지)
 static SRWLOCK g_errLock = SRWLOCK_INIT;
 static std::string g_errText;          // 지금까지 모인 오류 (여러 개면 이어 붙임)
 static std::string g_errShown;         // 띄운 코드 |A|B|
@@ -1300,9 +1301,21 @@ static HRESULT CreateReal(Proxy *p) {
     HRESULT hr = E_FAIL;
     p->slSwap = nullptr; p->real = nullptr; p->realBorrowed = false;
     int backend = FgDecideBackend();   // 7단계: DLSS(스트림라인 대리 화면판) / FSR(AMD 화면판) / 없음
-    if (backend == 2 && !FsrCreateSwap(p, &d1, &fd)) {
-        g_fgBackend = (g_fg.slOk && g_fg.proxyFac && g_fg.dlssgOk) ? 1 : 0;
-        LOG("FSR 화면판을 못 만들어 %s", g_fgBackend == 1 ? "DLSS 프레임 생성으로 바꿈" : "프레임 생성 없이 진행");
+    if (backend == 2) {
+        // v1.1.1: 한 번 실패하면 바로 이 실행 내내 프레임 생성 없이 갔음 → 잠깐 쉬었다 3번까지 (게임이 화면판을 다시 만들 때 앞 화면판이 덜 풀린 경우 등)
+        bool ok = false;
+        for (int i = 0; i < 3 && !ok; i++) {
+            if (i) { LOG("FSR 화면판 다시 만들어 봄 (%d번째)", i + 1); Sleep(150); }
+            ok = FsrCreateSwap(p, &d1, &fd);
+            if (!ok && g_ffx.tried && !g_ffx.ok) break;   // 파일을 못 불러온 건 다시 해도 같음
+        }
+        if (ok) g_fsrFail = 0;
+        else {
+            g_fsrFail = (g_ffx.tried && !g_ffx.ok) ? 4 : 5;
+            g_fgBackend = (g_fg.slOk && g_fg.proxyFac && g_fg.dlssgOk) ? 1 : 0;
+            LOG("FSR 화면판을 못 만들어 %s (%s)", g_fgBackend == 1 ? "DLSS 프레임 생성으로 바꿈" : "프레임 생성 없이 진행", g_fsr.why.c_str());
+            g_fsrNoticeWant = true;   // 오류 창은 첫 넘기기 뒤
+        }
     }
     if (!p->slSwap && g_fg.slOk && g_fg.proxyFac && g_fgBackend != 2) {
         { Inside in; hr = g_fg.proxyFac->CreateSwapChainForHwnd(g_L.q, p->hwnd, &d1, &fd, nullptr, &s1); }
@@ -1347,6 +1360,15 @@ static HRESULT CreateReal(Proxy *p) {
     SrConfigure(p);
     LOG("DX12 플립 화면판 만듦: %ux%u 형식%d 버퍼%u 플래그0x%x, Present=%s", d1.Width, d1.Height, (int)d1.Format,
         d1.BufferCount, d1.Flags, ModOf((void *)p->presFn).c_str());
+    {   // v1.1.1: 그래픽 탭에서 보일 것 (제보 대응 — 2배가 왜 회색인지, DLSS 칸을 고를 수 있는지)
+        static bool told = false;
+        if (!told) {
+            told = true;
+            bool dlssPick = g_fg.dlssgOk || (g_dlssgSkipped && g_gpuVendor == 0x10DE && g_gpuDevId >= 0x2600);
+            LOG("그래픽 탭 미리 보기: 프레임 생성 2배 %s · 프레임 생성 방식 DLSS 칸 %s (장치 %04X:%04X)", FgAvail() ? "고를 수 있음" : ("회색 — " + W2U(FgUnavailWhy())).c_str(),
+                dlssPick ? "고를 수 있음" : "회색", g_gpuVendor, g_gpuDevId);
+        }
+    }
     return S_OK;
 }
 static void WaitIdle12() {
@@ -1756,6 +1778,11 @@ static HRESULT PresentCore(Proxy *p, UINT sync, UINT flags) {
     }
     if (g_fg.syncLogged++ == 0) LOG("게임 넘기기 값: 수직동기 %u, 플래그 0x%x", sync, flags);
     if (mode != 0) FgAfterPresent();
+    {   // v1.1.1: 게임 한 바퀴 감싸기 (대화 창 끄기·엔진 순 처리 몫이 씀) — 스트림라인이 안 되는 카드는 FSR 화면판을 만든 첫 넘기기 뒤에 걺 (v1.1.0 은 그 앞에 걸었음)
+        static bool loopTried = false;
+        if (!loopTried) { loopTried = true; InstallLoopHook(); }
+    }
+    if (g_fsrNoticeWant && (mode != 0 || p->frameNo > 120)) { g_fsrNoticeWant = false; FsrNotice(); }   // v1.1.1: FSR 못 씀 오류 창 — 게임 화면 정보가 채워진 뒤
     if (hr == DXGI_STATUS_OCCLUDED) g_occluded++;
     double now = TicksMs(Qpc() - g_t0);
     double ourUs = TicksMs(Qpc() - t0) * 1000.0 - presUs;
@@ -2218,6 +2245,7 @@ static bool InitLink(ID3D11Device *d, ID3D11DeviceContext *c) {
         L.luid = ad.AdapterLuid;
         LOG("게임 장치 그래픽카드: %s (LUID %08lx:%08lx)", W2U(ad.Description).c_str(), (unsigned long)ad.AdapterLuid.HighPart, ad.AdapterLuid.LowPart);
         g_gpuName = W2U(ad.Description);
+        g_gpuVendor = ad.VendorId; g_gpuDevId = ad.DeviceId;
         LARGE_INTEGER umd = {};
         if (SUCCEEDED(a->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd))) {
             unsigned c = HIWORD(umd.LowPart), dd = LOWORD(umd.LowPart);
@@ -2295,7 +2323,7 @@ static bool InitLink(ID3D11Device *d, ID3D11DeviceContext *c) {
     InstallShaderCapture(d);   // 셰이더 지문(늘, 진짜 HDR) + 시험 때 톤맵 셰이더 뽑기
     InstallStutterProbe(d);    // 11단계: 끊김 원인 재기 (시험 때만)
     InstallResProbe(L.d12);    // S14-R34: DX12 자원·우리 DX11 그림도 누가 만들고 안 지우나 (14단계 자동 시험 때만)
-    InstallLoopHook();   // v1.0.6: 게임 시간 맞추기·14단계 측정도 이 자리를 씀 (예전엔 스트림라인이 될 때만)
+    if (g_fg.slOk) InstallLoopHook();   // 스트림라인이 되면 여기서 (v1.0.5 와 같음). v1.1.1: 안 되는 카드(라데온·인텔 등)는 첫 넘기기 뒤 — FSR 화면판을 만든 다음 (PresentCore)
     L.ok = true;
     LOG("DX12 준비 끝: 장치·명령 줄·공유 펜스 2개 (시간 눈금 %llu), 스트림라인 %s, DLSS-G %s", (unsigned long long)L.tsFreq,
         g_fg.slOk ? "연결됨" : g_fg.slWhy.c_str(), g_fg.dlssgOk ? "지원" : g_fg.dlssgWhy.c_str());
@@ -4330,7 +4358,7 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID reserved) {
         }
         if (g_testStarted.load()) FlushFrames();
         DisarmOnce();
-        if (g_fsr.scOk) FsrGuardClear("정상 종료");
+        FsrGuardClear("정상 종료");   // v1.1.1: 이번 실행이 쓴 표시면 (화면판을 먼저 놓았어도) 지움
         if (g_vehHandle) RemoveVectoredExceptionHandler(g_vehHandle);
         LOG("끝");
         if (g_logFile != INVALID_HANDLE_VALUE) CloseHandle(g_logFile);

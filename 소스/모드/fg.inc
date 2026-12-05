@@ -151,6 +151,19 @@ struct LatProbe {
 static LatProbe g_latp;
 static int FsrReflexLimitUs();
 static bool FgAvail();
+// v1.1.1: 우리 파일(스트림라인·FSR)을 올릴 때 파일이 깨져 있으면 윈도우가 '잘못된 이미지' 창을 띄우고 게임을 그 자리에서 멈춤(확인을 누를 때까지)
+//  → 이 스레드만 그 창을 끄고 올림. 실패하면 우리 오류 창(까닭·오류 번호)이 대신 뜸 (2026-12-06 검증 7번에서 8.8초 멈춤 확인)
+static HMODULE LoadQuiet(const std::wstring &p) {
+    DWORD old = 0;
+    BOOL set = SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &old);
+    HMODULE m = LoadLibraryExW(p.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    DWORD e = GetLastError();
+    if (set) SetThreadErrorMode(old, nullptr);
+    SetLastError(e);
+    return m;
+}
+static bool FsrUnusableEarly();   // fsr.inc (v1.1.1)
+static bool g_dlssgSkipped = false;   // v1.1.1: FSR 을 골라서 DLSS 프레임 생성을 안 올림 (지원 안 함과 구별 — 그래픽 탭 DLSS 칸)
 static void SrReset(const char *why);
 static std::atomic<int> g_fgWant{0};        // 바라는 프레임 생성 (0 끔, 1 2배 … 5 6배, 6 자동 배수 — 12단계 R3·R6: RTX 50 의 여러 장 생성)
 static std::atomic<int> g_fgInterpOnly{0};  // 1 이면 만든 프레임만 보이기 (확인용)
@@ -226,7 +239,7 @@ static bool SlLoadAndInit() {
     std::wstring dir = g_gameDir + L"SAN14_DLSS";
     std::wstring ip = dir + L"\\sl.interposer.dll";
     if (GetFileAttributesW(ip.c_str()) == INVALID_FILE_ATTRIBUTES) { g_fg.slWhy = "sl.interposer.dll 없음"; return false; }
-    g_sl.mod = LoadLibraryExW(ip.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    g_sl.mod = LoadQuiet(ip);
     if (!g_sl.mod) { g_fg.slWhy = Fmt("sl.interposer.dll 못 올림 (오류 %lu)", GetLastError()); return false; }
 #define SLF(field, name) g_sl.field = (decltype(g_sl.field))GetProcAddress(g_sl.mod, name)
     SLF(init, "slInit"); SLF(shutdown, "slShutdown"); SLF(isSupported, "slIsFeatureSupported");
@@ -248,9 +261,12 @@ static bool SlLoadAndInit() {
     bool haveDlss = GetFileAttributesW((dir + L"\\sl.dlss.dll").c_str()) != INVALID_FILE_ATTRIBUTES &&
                     GetFileAttributesW((dir + L"\\nvngx_dlss.dll").c_str()) != INVALID_FILE_ATTRIBUTES;
     // 7단계: FSR 을 고르면 DLSS 프레임 생성은 안 올림 (리플렉스·DLSS 업스케일은 그대로)
+    //  v1.1.1: 단 이번에 FSR 을 못 쓸 게 뻔하면(파일 없음·튕김 지킴이가 건너뜀) 올림 → RTX 40 이상이면 DLSS 프레임 생성으로 대신 켬
     static sl::Feature feats[4];
     int nf = 0;
-    if (g_fgBackendWant.load() != 2) feats[nf++] = sl::kFeatureDLSS_G;
+    bool fsrNo = g_fgBackendWant.load() == 2 && FsrUnusableEarly();
+    g_dlssgSkipped = g_fgBackendWant.load() == 2 && !fsrNo;
+    if (!g_dlssgSkipped) feats[nf++] = sl::kFeatureDLSS_G;
     feats[nf++] = sl::kFeatureReflex;
     feats[nf++] = sl::kFeaturePCL;
     if (haveDlss) feats[nf++] = sl::kFeatureDLSS;
@@ -273,7 +289,7 @@ static bool SlLoadAndInit() {
     sl::Result r = g_sl.init(pref, sl::kSDKVersion);
     if (r != sl::Result::eOk) { g_fg.slWhy = "slInit 실패 " + SlRes(r); return false; }
     LOG("스트림라인 올림 (%s), DLSS 업스케일 파일 %s, DLSS 프레임 생성 %s", W2U(ip).c_str(), haveDlss ? "있음" : "없음",
-        g_fgBackendWant.load() == 2 ? "안 올림(FSR 고름)" : "올림");
+        g_dlssgSkipped ? "안 올림(FSR 고름)" : fsrNo ? "올림(FSR 을 이번엔 못 써서 대신 쓸 수 있게)" : "올림");
     g_srLoadedFlag = haveDlss;
     return true;
 }
@@ -300,7 +316,7 @@ static void SlAttachDevice(ID3D12Device *d12, const LUID &luid) {
         case sl::Result::eErrorFeatureMissing: w = "sl.dlss_g.dll 또는 nvngx_dlssg.dll 없음"; break;
         default: break;
         }
-        g_fg.dlssgWhy = g_fgBackendWant.load() == 2 ? std::string("FSR 을 골라서 안 올림") : Fmt("%s (코드 %d)", w, (int)rg);
+        g_fg.dlssgWhy = g_dlssgSkipped ? std::string("FSR 을 골라서 안 올림") : Fmt("%s (코드 %d)", w, (int)rg);
     }
     LOG("DLSS-G 지원=%d %s, 리플렉스 지원=%d (코드 %d)", g_fg.dlssgOk, g_fg.dlssgWhy.c_str(), g_fg.reflexOk, (int)rr);
     SrAfterSlAttach(ai);

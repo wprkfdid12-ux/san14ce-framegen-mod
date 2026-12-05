@@ -71,6 +71,14 @@ struct FsrState {
     int lastPrep = 0, lastCfg = 0, lastCb = 0;
 };
 static FsrState g_fsr;
+// v1.1.1 (2026-12-06 제보: FSR 에서 2배가 회색으로 막힘) — FSR 을 못 쓰게 된 까닭: 그래픽 탭 회색 칸 설명·오류 창이 씀
+static int g_fsrFail = 0;            // 0 없음, 1 지킴이(이번만 건너뜀), 2 지킴이(두 번 연속이라 멈춤), 3 파일 없음, 4 불러오기 실패, 5 화면판 만들기 실패
+static unsigned g_fsrFailCode = 0;   // 4: 윈도우 오류 번호, 5: FSR 결과 코드
+static bool g_fsrGuardMine = false;  // 이번 실행이 쓴 지킴이 표시(시도 중) — 정상으로 끝나면 지움
+static int g_fsrTrialNo = 1;         // 이번 FSR 시도 번호 (지난번에 한 번 건너뛰었으면 2)
+static int g_fsrGuardEv = -1;        // 지킴이 판단: -1 아직, 0 써도 됨, 1 이번만 건너뜀, 2 멈춤
+static bool g_fsrStopNew = false;    // 이번 실행에서 '멈춤'이 됨 (오류 창은 그때 한 번만)
+static bool g_fsrNoticeWant = false; // 오류 창을 띄울 것 — 화면판을 만드는 중엔 게임 화면 정보가 아직 없어서 첫 넘기기 뒤에 띄움 (PresentCore)
 
 static const char *FgBackendKo(int b) { return b == 1 ? "DLSS" : b == 2 ? "FSR" : "없음"; }
 static bool FgAvail() { return (g_fgBackend == 1 && g_fg.dlssgOk) || (g_fgBackend == 2 && g_fsr.scOk); }
@@ -95,14 +103,14 @@ static bool FsrLoad() {
     g_ffx.tried = true;
     if (!FsrFilesOk()) { g_fsr.why = "amd_fidelityfx_loader_dx12.dll 또는 amd_fidelityfx_framegeneration_dx12.dll 없음"; return false; }
     std::wstring p = g_gameDir + L"SAN14_DLSS\\amd_fidelityfx_loader_dx12.dll";
-    g_ffx.mod = LoadLibraryExW(p.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-    if (!g_ffx.mod) { g_fsr.why = Fmt("FSR 불러오기 파일을 못 올림 (오류 %lu)", GetLastError()); return false; }
+    g_ffx.mod = LoadQuiet(p);   // v1.1.1: 깨진 파일이면 윈도우 창 대신 우리 오류 창 (E-FSR-LOAD)
+    if (!g_ffx.mod) { DWORD e = GetLastError(); g_fsrFailCode = e; g_fsr.why = Fmt("FSR 불러오기 파일을 못 올림 (오류 %lu)", e); return false; }
     g_ffx.create = (PfnFfxCreateContext)GetProcAddress(g_ffx.mod, "ffxCreateContext");
     g_ffx.destroy = (PfnFfxDestroyContext)GetProcAddress(g_ffx.mod, "ffxDestroyContext");
     g_ffx.configure = (PfnFfxConfigure)GetProcAddress(g_ffx.mod, "ffxConfigure");
     g_ffx.query = (PfnFfxQuery)GetProcAddress(g_ffx.mod, "ffxQuery");
     g_ffx.dispatch = (PfnFfxDispatch)GetProcAddress(g_ffx.mod, "ffxDispatch");
-    if (!g_ffx.create || !g_ffx.destroy || !g_ffx.configure || !g_ffx.query || !g_ffx.dispatch) { g_fsr.why = "FSR 함수가 모자람"; return false; }
+    if (!g_ffx.create || !g_ffx.destroy || !g_ffx.configure || !g_ffx.query || !g_ffx.dispatch) { g_fsrFailCode = 0; g_fsr.why = "FSR 함수가 모자람 (FSR 파일 판이 다름)"; return false; }
     ffxConfigureDescGlobalDebug gd = {};
     gd.header.type = FFX_API_CONFIGURE_DESC_TYPE_GLOBALDEBUG;
     gd.fpMessage = FfxMsg;
@@ -121,39 +129,134 @@ static std::string FfxVer(ffxContext *c) {
     return Fmt("%s (0x%llx)", q.versionName, (unsigned long long)q.versionId);
 }
 
-// ---------------------------------------------------------------- 튕김 지킴이: FSR 화면판을 만들 때 표시를 쓰고, 넘기기 600번이 문제없으면 지움.
-// 다음 실행 때 표시가 남아 있으면 지난번 FSR 에서 튕긴 것 → 이번엔 FSR 을 안 씀 (START 적용·설정창에서 다시 고르면 표시를 지움)
+// ---------------------------------------------------------------- 튕김 지킴이: FSR 화면판을 만들 때 표시를 쓰고, 그 화면판으로 넘기기 600번이 문제없으면 지움.
+// 다음 실행 때 표시가 남아 있으면 지난번 FSR 시도가 일찍 끝난 것(튕김 의심).
+// v1.1.1: 예전엔 한 번 남으면 영영 FSR 을 안 썼음(설정에서 다시 골라도 안 풀림 — 주석과 달리 지우는 코드가 없었음) → 고침
+//  · 한 번 일찍 끝남 → 이번 실행만 건너뜀, 다음 실행 때 저절로 다시 해 봄 (두 번째 시도)
+//  · 두 번째 시도도 일찍 끝남 → 멈춤. 그래픽 탭 '프레임 생성 방식'의 FSR 을 누르면 풀림
+//  · 건너뛰는 실행에서 RTX 40 이상이면 DLSS 프레임 생성으로 대신 켬 (스트림라인을 올릴 때 DLSS 프레임 생성도 올림)
+//  · 지우는 때: 그 화면판으로 넘기기 600번 · 게임이 화면판을 놓음(정상) · 정상 종료 — 이번 실행이 쓴 표시일 때만
 static std::wstring FsrGuardPath() { return g_gameDir + L"SAN14_DLSS\\fsr_guard.txt"; }
-static void FsrGuardWrite() {
+static std::string FsrGuardRead() {
+    HANDLE h = CreateFileW(FsrGuardPath().c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return "";
+    char b[160] = {};
+    DWORD rd = 0;
+    ReadFile(h, b, sizeof(b) - 1, &rd, nullptr);
+    CloseHandle(h);
+    return std::string(b, rd);
+}
+static void FsrGuardPut(const std::string &m) {
     HANDLE h = CreateFileW(FsrGuardPath().c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return;
-    const char m[] = "FSR trial (deleted after 600 good presents)";
     DWORD w = 0;
-    WriteFile(h, m, sizeof(m) - 1, &w, nullptr);
+    WriteFile(h, m.data(), (DWORD)m.size(), &w, nullptr);
     CloseHandle(h);
 }
+static void FsrGuardWrite() {
+    FsrGuardPut(Fmt("FSR trial %d (deleted after 600 good presents)", g_fsrTrialNo));
+    g_fsrGuardMine = true;
+}
 static void FsrGuardClear(const char *why) {
+    if (!g_fsrGuardMine) return;   // 이번 실행이 쓴 표시만 (건너뛴 실행이 '건너뜀/멈춤' 표시를 지우면 안 됨)
+    g_fsrGuardMine = false;
     if (DeleteFileW(FsrGuardPath().c_str())) LOG("FSR 튕김 지킴이 표시 지움 (%s)", why);
 }
 static bool FsrGuardTripped() { return GetFileAttributesW(FsrGuardPath().c_str()) != INVALID_FILE_ATTRIBUTES; }
+// 설정 탭에서 FSR 을 (다시) 고름 → 남은 표시를 지움 (다음 실행 때 FSR 을 처음부터 다시 씀)
+static bool FsrGuardReset() {
+    if (!FsrGuardTripped() || g_fsrGuardMine) return false;   // 지금 시도 중인 표시는 그대로 (넘기기 600번이 지움)
+    bool ok = DeleteFileW(FsrGuardPath().c_str()) != 0;
+    LOG("FSR 튕김 지킴이 표시 지움 (설정에서 FSR 을 다시 고름) → %s", ok ? "다음 실행 때 FSR 을 다시 씀" : "못 지움");
+    return ok;
+}
+// 지킴이 판단 — 한 실행에 한 번 (스트림라인을 올릴 때 또는 방식을 정할 때 먼저 부르는 쪽)
+static int FsrGuardEval() {
+    if (g_fsrGuardEv >= 0) return g_fsrGuardEv;
+    g_fsrGuardEv = 0;
+    if (!FsrGuardTripped()) return 0;
+    std::string s = FsrGuardRead();
+    if (s.find("skipped") != std::string::npos) {
+        g_fsrTrialNo = 2;
+        LOG("FSR 튕김 지킴이: 지난 실행은 FSR 을 한 번 건너뜀 → 이번에 다시 해 봄 (두 번째 시도)");
+        return 0;
+    }
+    if (s.find("stop") != std::string::npos) {
+        g_fsrGuardEv = 2;
+        LOG("FSR 튕김 지킴이: FSR 꺼 둔 채 (두 번 연속 일찍 끝났음 — 그래픽 탭에서 FSR 을 누르면 풀림)");
+    } else if (s.find("trial 2") != std::string::npos) {
+        FsrGuardPut("FSR stop (two early ends in a row - pick FSR again in the graphics tab)");
+        g_fsrGuardEv = 2;
+        g_fsrStopNew = true;
+        LOG("FSR 튕김 지킴이: 두 번째 시도도 넘기기 600번 전에 끝남 → FSR 꺼 둠 (그래픽 탭에서 FSR 을 누르면 풀림)");
+    } else {   // "trial 1" · 예전 판이 쓴 "FSR trial (deleted …)"
+        FsrGuardPut("FSR skipped once (will retry next launch)");
+        g_fsrGuardEv = 1;
+        LOG("FSR 튕김 지킴이: 지난 FSR 실행이 넘기기 600번 전에 끝남(튕김 의심) → 이번만 FSR 안 씀, 다음 실행 때 다시 해 봄");
+    }
+    g_fsr.guardSkip = true;
+    return g_fsrGuardEv;
+}
+// 스트림라인을 올릴 때: FSR 을 골랐어도 이번에 FSR 을 못 쓸 게 뻔하면 DLSS 프레임 생성도 올림 (RTX 40 이상이면 그걸로 대신 켬)
+static bool FsrUnusableEarly() { return !FsrFilesOk() || FsrGuardEval() != 0; }
+
+// ---------------------------------------------------------------- 오류 창 (프레임 생성을 켜 둔 사람만 — 제보자가 [이 내용 복사]로 그대로 알려 줌)
+static void FsrNotice() {
+    if (g_fgWant.load() < 1 || !g_fsrFail) return;
+    const char *now = g_fgBackend == 1 ? "DLSS 프레임 생성으로 켬" : "프레임 생성 없이 진행 (그래픽 탭 2배가 회색)";
+    switch (g_fsrFail) {
+    case 1:
+        Notice("E-FSR-GUARD", std::string("지난번 FSR 로 켠 게임이 화면이 뜨자마자 끝나서(튕김 의심) 이번엔 FSR 을 안 씀") + "\n· 이번 실행: " + now +
+                                  "\n· 다음에 게임을 켤 때 FSR 을 저절로 다시 켜 봄" + "\n· 튕긴 기록이 있으면: 게임 폴더\\SAN14_기록\\튕김_*.log");
+        break;
+    case 2:
+        if (!g_fsrStopNew) return;   // 멈춘 뒤로는 창을 다시 안 띄움 (그래픽 탭 회색 칸에 마우스를 올리면 까닭이 보임)
+        Notice("E-FSR-STOP", std::string("FSR 로 켠 게임이 두 번 연속 화면이 뜨자마자 끝나서 FSR 을 꺼 둠") + "\n· 이번 실행: " + now +
+                                 "\n· 다시 켜려면: 환경설정 → 그래픽 → 프레임 생성 방식의 FSR 을 한 번 누르고 게임을 다시 켜기" +
+                                 "\n· 튕긴 기록이 있으면: 게임 폴더\\SAN14_기록\\튕김_*.log");
+        break;
+    case 3:
+        if (g_fgBackend == 1) return;   // DLSS 로 잘 켜짐
+        Notice("E-FSR-FILES", std::string("FSR 파일이 없어서 FSR 프레임 생성을 못 켬") + "\n· 이번 실행: " + now +
+                                  "\n· 없는 파일: SAN14_DLSS\\amd_fidelityfx_loader_dx12.dll 또는 amd_fidelityfx_framegeneration_dx12.dll" +
+                                  "\n· 설치기에서 [파일 검사]를 누르면 다시 받음 (백신 프로그램이 지웠을 수 있음)");
+        break;
+    case 4:
+        Notice("E-FSR-LOAD", std::string("FSR 파일을 불러오지 못해 FSR 프레임 생성을 못 켬") + "\n· 이번 실행: " + now + "\n· 까닭: " + g_fsr.why +
+                                 "\n· 설치기에서 [파일 검사]를 누르면 다시 받음 (백신 프로그램이 막았을 수 있음)");
+        break;
+    case 5:
+        Notice("E-FSR-SWAP", std::string("FSR 프레임 생성 화면판을 못 만들어 FSR 을 못 켬") + "\n· 이번 실행: " + now + "\n· 까닭: " + g_fsr.why +
+                                 "\n· 3번 시도함 (그래픽카드: FSR 프레임 생성은 DX12 가 되는 그래픽카드면 다 됨)");
+        break;
+    }
+}
 
 // ---------------------------------------------------------------- 방식 정하기 (진짜 화면판을 처음 만들 때 한 번)
 static int FgDecideBackend() {
     if (g_fgBackend) return g_fgBackend;
     int want = g_fgBackendWant.load();
     bool dl = g_fg.slOk && g_fg.proxyFac && g_fg.dlssgOk;
-    bool fs = FsrFilesOk();
-    if (fs && FsrGuardTripped()) {
-        g_fsr.guardSkip = true;
+    bool files = FsrFilesOk();
+    bool fsrWay = want == 2 || !dl;   // FSR 을 쓰려는 경우 (골랐거나, DLSS 프레임 생성이 안 되는 카드)
+    bool fs = files;
+    if (fsrWay && !files) {
+        g_fsrFail = 3;
+        g_fsr.why = "amd_fidelityfx_loader_dx12.dll 또는 amd_fidelityfx_framegeneration_dx12.dll 없음";
+    } else if (fsrWay && FsrGuardEval() != 0) {
         fs = false;
-        g_fsr.why = "지난번 FSR 실행이 넘기기 600번 전에 끝남(튕김 의심) → 이번엔 FSR 안 씀";
+        g_fsrFail = g_fsrGuardEv;
+        g_fsr.why = g_fsrGuardEv == 1 ? "지난번 FSR 실행이 넘기기 600번 전에 끝남(튕김 의심) → 이번만 FSR 안 씀, 다음 실행 때 다시 해 봄"
+                                      : "FSR 실행이 두 번 연속 넘기기 600번 전에 끝남 → FSR 꺼 둠 (그래픽 탭 프레임 생성 방식에서 FSR 을 누르면 풀림)";
         LOG("%s", g_fsr.why.c_str());
     }
     if (want == 2) g_fgBackend = fs ? 2 : (dl ? 1 : 0);
     else if (want == 1) g_fgBackend = dl ? 1 : (fs ? 2 : 0);
     else g_fgBackend = dl ? 1 : (fs ? 2 : 0);
-    LOG("프레임 생성 방식: 바람 %s → %s (DLSS 프레임 생성 %s, FSR 파일 %s)", want == 2 ? "FSR" : want == 1 ? "DLSS" : "자동", FgBackendKo(g_fgBackend),
-        dl ? "됨" : ("안 됨 — " + (g_fg.slOk ? g_fg.dlssgWhy : g_fg.slWhy)).c_str(), fs ? "있음" : "없음");
+    LOG("프레임 생성 방식: 바람 %s → %s (DLSS 프레임 생성 %s, FSR 파일 %s%s)", want == 2 ? "FSR" : want == 1 ? "DLSS" : "자동", FgBackendKo(g_fgBackend),
+        dl ? "됨" : ("안 됨 — " + (g_fg.slOk ? g_fg.dlssgWhy : g_fg.slWhy)).c_str(), files ? "있음" : "없음",
+        g_fsrFail ? (", FSR 못 씀 — " + g_fsr.why).c_str() : "");
+    if (g_fgBackend != 2 && g_fsrFail) g_fsrNoticeWant = true;   // 오류 창은 첫 넘기기 뒤 (게임 화면 정보가 채워진 다음)
     return g_fgBackend;
 }
 
@@ -228,12 +331,14 @@ static bool FsrCreateSwap(Proxy *p, DXGI_SWAP_CHAIN_DESC1 *d1, DXGI_SWAP_CHAIN_F
         g_fsr.sc = nullptr;
         if (sc) sc->Release();
         FsrGuardClear("만들기 실패");
-        g_fsr.why = Fmt("FSR 화면판 만들기 실패 (코드 %u)", r);
+        g_fsrFailCode = (unsigned)r;
+        g_fsr.why = Fmt("FSR 화면판 만들기 실패 (코드 0x%08X)", (unsigned)r);
         LOG("%s", g_fsr.why.c_str());
         return false;
     }
     g_fsr.swap = sc;
     g_fsr.scOk = true;
+    g_fsr.okPresents = 0;   // v1.1.1: 지킴이 600번은 화면판마다 (예전엔 실행 전체 누적 == 600 이라 다시 만든 화면판의 표시는 안 지워졌음)
     g_fsr.scVer = FfxVer(&g_fsr.sc);
     g_fsr.havePc = false;
     g_bbNoSrgbView = true;   // FSR 화면판이 주는 버퍼는 일반 텍스처 → sRGB 보기 대신 합치기 셰이더가 부호화
@@ -463,7 +568,7 @@ static void FsrAfterPresentLocked(Proxy *p) {
     }
     g_fsr.lastPresentCount = pc;
     g_fsr.havePc = true;
-    if (++g_fsr.okPresents == 600) FsrGuardClear("넘기기 600번 문제없음");
+    if (++g_fsr.okPresents == 600) FsrGuardClear("넘기기 600번 문제없음");   // 이번 실행이 쓴 표시일 때만 지움
 }
 // 진짜 화면판 크기·전체 화면 바꾸기 전 (PxLk 안)
 static void FgPause(const char *why) {
@@ -477,6 +582,7 @@ static void ReleaseSwapRefs(Proxy *p) {
         FsrDropFg("화면판 놓기");
         ffxReturnCode_t r = g_ffx.destroy(&g_fsr.sc, nullptr);
         LOG("FSR 화면판 문맥 없앰 → %u", r);
+        FsrGuardClear("게임이 화면판을 정상으로 놓음");   // v1.1.1: 튕긴 게 아님
         g_fsr.sc = nullptr;
         g_fsr.scOk = false;
         g_fsr.swap = nullptr;
