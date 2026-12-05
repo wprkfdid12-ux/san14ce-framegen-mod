@@ -173,6 +173,12 @@ static std::atomic<uint32_t> g_pfLogicTid{0};
 static std::atomic<int64_t> g_pfLoopT0{0};       // 계산 줄이 지금 한 바퀴 안에 있으면 시작 시각
 static void PfLoopDone(int64_t t0, int64_t t1);
 static void PfBeforeLoop();
+// 대화 창 동안 프레임 생성 잠깐 끔 (2026-12-05 제보: 대사·포로 처우·승진 칙서를 클릭할 때 반응이 한 박자 늦음)
+//  계산 줄이 한 바퀴를 마칠 때마다 상태 쌓음 위 2칸 이름을 봄 → 대화류면 지금부터 0.3초까지 끔(연달아 클릭해도 한 번만 바뀜)
+static std::atomic<int64_t> g_fgDlgUntil{0};     // 이 시각(Qpc)까지 프레임 생성 끔
+static std::atomic<int64_t> g_fgDlgSeenAt{0};    // 처음 대화 창을 본 시각 (끄기까지 걸린 시간 재기용, 측정판)
+static void FgDialogTick();                      // engine2.inc
+static inline bool FgDialogHold() { int64_t u = g_fgDlgUntil.load(std::memory_order_relaxed); return u && Qpc() < u; }
 static void EngSliceFrame();   // R27: 순 처리 동안만 몫 줄이기 (engine.inc)
 static void PfMapCount(ID3D11Resource *r, D3D11_MAP t);
 static void PfCtxHooks();   // S14-R13: 게임이 그리기 함수 자리를 외워 두기 전에 걸어야 셈
@@ -375,9 +381,12 @@ static int64_t Hk_Loop(int64_t a, int64_t b, int64_t c, int64_t d) {
         int64_t t1 = Qpc();
         g_pfLoopT0.store(0, std::memory_order_relaxed);
         PfLoopDone(t0, t1);
+        FgDialogTick();
         return r;
     }
-    return o_Loop(a, b, c, d);
+    int64_t r = o_Loop(a, b, c, d);
+    FgDialogTick();
+    return r;
 }
 static void InstallLoopHook() {
     ResolveExeSigs();   // v1.0.1
@@ -1192,7 +1201,8 @@ static void FgRecord(Proxy *p, ID3D12GraphicsCommandList *L) {
     bool sizeOk = hdrHud || srF || (bw == p->desc.BufferDesc.Width && bh == p->desc.BufferDesc.Height);  // 그냥 늘린 프레임은 크기가 안 맞아 생성 안 함
     if (HdrActive() && !hdrHud) sizeOk = false;   // HDR 화면판에 SDR 글자 없는 화면을 넘기면 안 됨
     bool valid = g_fg.frameValid && sizeOk && (fsr ? true : (g_fg.slOk && g_fg.token != nullptr));
-    bool want = g_fgWant.load() >= 1 && !g_fgBlock.load() && FgAvail();
+    bool dlgHold = FgDialogHold();   // 대화 창 동안은 끔 — 화면이 거의 안 움직여 이득은 없고 클릭 반응만 늦어짐
+    bool want = g_fgWant.load() >= 1 && !g_fgBlock.load() && FgAvail() && !dlgHold;
     bool camOkAll = false;
     sl::Constants k{};
     if (g_inDiag.state.load() == 1 && !g_fg.frameValid && g_inDiag.idx == 1) g_inDiag.idx = 0;  // 이어진 두 프레임이 아니면 다시
@@ -1259,6 +1269,18 @@ static void FgRecord(Proxy *p, ID3D12GraphicsCommandList *L) {
     if (valid) g_fg.validRun++; else g_fg.validRun = 0;
     // 켤 때는 입력이 3프레임 이어서 갖춰진 뒤, 끌 때는 바로
     bool on = want && valid && (g_fg.modeSet == 1 || g_fg.validRun >= 3);
+#ifdef SAN14_MEASURE
+    {   // 측정판: 대화 창을 본 뒤 몇 번째 넘기기에서 꺼졌나 (0 이면 같은 프레임)
+        static int64_t seen0 = 0; static int waitN = 0, logN = 0;
+        int64_t s = g_fgDlgSeenAt.load();
+        if (s && s != seen0) { seen0 = s; waitN = 0; }
+        if (seen0 && waitN >= 0) {
+            if (g_fg.modeSet == 1 && !on) { if (logN++ < 60) LOG("대화 창 → 프레임 생성 끔: %d번째 넘기기, %.1fms", waitN, TicksMs(Qpc() - seen0)); waitN = -1; }
+            else if (g_fg.modeSet != 1) waitN = -1;   // 원래 꺼져 있었음
+            else if (++waitN > 30) { if (logN++ < 60) LOG("대화 창 → 프레임 생성 끔: 30번 넘기도록 안 꺼짐"); waitN = -1; }
+        }
+    }
+#endif
     if (fsr) FsrFrame(p, L, on, valid, srF, bw, bh, k);
     else FgSetMode(on, g_fgInterpOnly.load() == 1);
 }

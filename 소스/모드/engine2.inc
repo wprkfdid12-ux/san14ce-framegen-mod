@@ -697,3 +697,35 @@ static std::string Eng2Report() {
     }
     return r;
 }
+
+// ---------------- 대화 창 동안 프레임 생성 잠깐 끔 (2026-12-05) — fg.inc FgDialogHold 가 씀
+//  게임 자신도 '대화 창이 떠 있나'를 이 이름들로 봄: FUN_140499b80 → FUN_140572490(상태 관리자, 이름) = 상태 +0x70 이름 비교
+//  (CCmnYesNoState · CWaitState · CCmnNarrationState · CCmnPersonSerifState). 여기에 포로 처우·승진·등용 대화·사건 창을 더함. CWaitState(기다림)는 뺌.
+static const char *const kFgDlgNames[] = {
+    "CCmnPersonSerifState", "CCmnNarrationState", "CCmnYesNoState", "CCmnYesNoCustomState", "CCmnYesNoWaitState",
+    "CTreatPrisonerState", "CStrategyCreditRankupState", "CStrategyEmployTalkState", "CStrategyFirstExplainTalkState",
+    "CEventPlaybackState", "CEventNarrationState", "CEventModalState", "CEventResultState", "CPoemEventState"};
+static void FgDialogTick() {   // 계산 줄, 게임 한 바퀴가 끝난 직후 (상태 쌓음을 바꾸는 바로 그 스레드라 겹침 없음)
+    if (!g_exeOk || g_fgWant.load(std::memory_order_relaxed) < 1) return;
+    const uint8_t *mgr = (const uint8_t *)(g_exeBase + kEngMgr);
+    uint64_t n = *(const uint64_t *)(mgr + 0x10);
+    uint8_t *const *arr = *(uint8_t *const *const *)(mgr + 0x20);
+    if (!n || n > 24 || !arr) return;
+    const char *hit = nullptr;
+    for (uint64_t k = 0; k < 2 && k < n && !hit; k++) {   // 맨 위와 그 아래 한 칸 (창 위에 잠깐 뜨는 작은 상태가 있어도 놓치지 않게)
+        const uint8_t *st = arr[n - 1 - k];
+        if (!st) continue;
+        const char *nm = (const char *)(st + 0x70);
+        if (nm[0] != 'C') continue;
+        for (const char *d : kFgDlgNames) if (!strncmp(nm, d, 39)) { hit = d; break; }
+    }
+    if (!hit) return;
+    int64_t now = Qpc();
+    bool was = FgDialogHold();
+    g_fgDlgUntil.store(now + g_qpf.QuadPart * 3 / 10, std::memory_order_relaxed);   // 0.3초 — 대사를 연달아 넘겨도 사이에 켜지지 않게 (닫힌 뒤엔 진짜 프레임이 화면 제한까지 돌아 차이 안 보임)
+    if (!was) {
+        g_fgDlgSeenAt.store(now);
+        static std::atomic<int> logN{0};
+        if (logN++ < 20) LOG("대화 창(%s) — 창이 떠 있는 동안 프레임 생성 잠깐 끔", hit);
+    }
+}
