@@ -566,23 +566,21 @@ static void EngAsyncInstall() {   // 엔진 스레드, 실행 파일 코드가 �
         g_engHkYield.how.c_str(), g_engHkMgr.how.c_str(), EngAsyncOn() ? "켬" : "끔");
 }
 #include "engine2.inc"   // S14-R25: E4 날짜 진행 밀림 없애기 · E5 길찾기 결과 다시 쓰기
+static void EngOffFileWrite(const wchar_t *rel, const std::string &why);
 static void EngCrashHook(DWORD code) {   // CrashVeh 에서 — 따로 하는 중 튕기면 다음부터 끔
     if (g_engUpIn.load() > 0 && (code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_ILLEGAL_INSTRUCTION || code == 0xC0000409 || code == 0xC0000374)) {   // E10 (R36)
-        std::string s = Fmt("그리기 자료 올리기 빠르게 하는 중 예외 0x%08lX (스레드 %lu) — 다음 실행부터 이 기능을 끔. 그래픽 탭에서 다시 켜면 이 파일이 지워짐.\r\n", code, GetCurrentThreadId());
-        HANDLE h = CreateFileW((g_gameDir + kEngUpOffFile).c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (h != INVALID_HANDLE_VALUE) { DWORD w = 0; WriteFile(h, s.data(), (DWORD)s.size(), &w, nullptr); CloseHandle(h); }
+        std::string s = Fmt("그리기 자료 올리기 빠르게 하는 중 예외 0x%08lX (스레드 %lu) — 다음 실행부터 이 기능을 끔. 모드를 새 판으로 업데이트하면 다시 켜짐.\r\n", code, GetCurrentThreadId());
+        EngOffFileWrite(kEngUpOffFile, s);
     }
     if (g_engOvIn.load() > 0 && (code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_ILLEGAL_INSTRUCTION || code == 0xC0000409 || code == 0xC0000374)) {   // E11 (R38)
-        std::string s = Fmt("지도 겹침 자료 올리기 빠르게 하는 중 예외 0x%08lX (스레드 %lu) — 다음 실행부터 이 기능을 끔. 그래픽 탭에서 다시 켜면 이 파일이 지워짐.\r\n", code, GetCurrentThreadId());
-        HANDLE h = CreateFileW((g_gameDir + kEngOvOffFile).c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (h != INVALID_HANDLE_VALUE) { DWORD w = 0; WriteFile(h, s.data(), (DWORD)s.size(), &w, nullptr); CloseHandle(h); }
+        std::string s = Fmt("지도 겹침 자료 올리기 빠르게 하는 중 예외 0x%08lX (스레드 %lu) — 다음 실행부터 이 기능을 끔. 모드를 새 판으로 업데이트하면 다시 켜짐.\r\n", code, GetCurrentThreadId());
+        EngOffFileWrite(kEngOvOffFile, s);
     }
     int st = g_engAsyncStep.load();
     if (st < 0 && !g_engAsyncActive.load()) return;
     if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_ILLEGAL_INSTRUCTION && code != 0xC0000409 && code != 0xC0000374) return;
-    std::string s = Fmt("순 계산 따로 하기 중 예외 0x%08lX (단계 %d, 스레드 %lu) — 다음 실행부터 이 기능을 끔. 그래픽 탭에서 다시 켜면 이 파일이 지워짐.\r\n", code, st, GetCurrentThreadId());
-    HANDLE h = CreateFileW((g_gameDir + kEngAsyncOffFile).c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h != INVALID_HANDLE_VALUE) { DWORD w = 0; WriteFile(h, s.data(), (DWORD)s.size(), &w, nullptr); CloseHandle(h); }
+    std::string s = Fmt("순 계산 따로 하기 중 예외 0x%08lX (단계 %d, 스레드 %lu) — 다음 실행부터 이 기능을 끔. 모드를 새 판으로 업데이트하면 다시 켜짐.\r\n", code, st, GetCurrentThreadId());
+    EngOffFileWrite(kEngAsyncOffFile, s);
 }
 static void EngUpSet(int v) {   // 설정 탭 — E10
     g_engUpWant = v;
@@ -597,6 +595,18 @@ static void EngAsyncSet(int v) {   // 설정 탭
     if (v && g_engAsyncOff.load()) { DeleteFileW((g_gameDir + kEngAsyncOffFile).c_str()); g_engAsyncOff = 0; LOG("14단계 엔진: 순 계산 따로 하기 — 본인이 다시 켬(튕김 표시 지움)"); }
 }
 static void EngApplyAll() { EngLockApply(); EngSliceApply(); EngBarApply(); }
+// 설정 탭 '엔진 성능 향상' 하나 — 7가지를 한꺼번에 (E10 은 늘 끔)
+static std::atomic<int> g_engAllWant{1};
+static void EngAllSet(int v) {
+    v = v ? 1 : 0;
+    if (g_engAllWant.exchange(v) == v) return;   // 바뀐 게 없으면 아무것도 안 함 — 시작 때 설정 파일을 읽을 때도 여기서 끝나 튕김 표시가 그대로 남음
+    g_engSliceWant = v ? 3 : 0; g_engSliceFitMs = 8; EngSliceApply();
+    g_engPrepWant = v; g_engHopWant = v; g_engPaceWant = v;
+    g_engBarWant = v; EngBarApply();
+    if (v) { EngAsyncSet(1); EngOvSet(1); }   // 본인이 끔 → 켬으로 바꿨을 때만 튕김 표시를 지우고 다시 켬
+    else { g_engAsyncWant = 0; g_engOvWant = 0; }
+    LOG("14단계 엔진: 엔진 성능 향상 %s (설정 탭)", v ? "켬" : "끔 — 7가지 모두 원작대로");
+}
 // 두 잠금이 만들어질 때까지만 1초마다 확인하고 끝남 (그 뒤엔 설정·시험이 바꿀 때만 다시 씀)
 static DWORD WINAPI EngThread(void *) {   // 1초마다: E2 몫 함수 확인·적용, E3 걸기 (실행 파일 코드가 풀린 뒤) — 다 되면 끝
     bool lockDone = false;
@@ -629,28 +639,44 @@ static DWORD WINAPI EngThread(void *) {   // 1초마다: E2 몫 함수 확인·�
             uint64_t w = g_engEndWaitSince.load();
             if (w && GetTickCount64() - w > 15000) {
                 fired = true;
-                std::string s = "순 계산 따로 하기가 끝난 뒤 15초 넘게 게임이 다시 이어 가지 않음(서로 기다림) — 다음 실행부터 이 기능을 끔. 그래픽 탭에서 다시 켜면 이 파일이 지워짐.\r\n";
-                HANDLE h = CreateFileW((g_gameDir + kEngAsyncOffFile).c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-                if (h != INVALID_HANDLE_VALUE) { DWORD wr = 0; WriteFile(h, s.data(), (DWORD)s.size(), &wr, nullptr); CloseHandle(h); }
+                std::string s = "순 계산 따로 하기가 끝난 뒤 15초 넘게 게임이 다시 이어 가지 않음(서로 기다림) — 다음 실행부터 이 기능을 끔. 모드를 새 판으로 업데이트하면 다시 켜짐.\r\n";
+                EngOffFileWrite(kEngAsyncOffFile, s);
                 LOG("14단계 엔진: 순 계산 따로 하기 — 멈춤 감지, 다음 실행부터 끔");
             }
         }
     }
     return 0;
 }
+// 튕김 표시 파일: 첫 줄에 모드 판을 적음. 켬·끔 칸이 없으므로(12월 5일) 모드를 새 판으로 바꾸면 표시를 지우고 다시 켬
+static bool EngOffFileStillValid(const wchar_t *rel) {
+    std::wstring p = g_gameDir + rel;
+    HANDLE h = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    char b[256] = {}; DWORD rd = 0; ReadFile(h, b, sizeof(b) - 1, &rd, nullptr); CloseHandle(h);
+    std::string first(b, rd); size_t e = first.find_first_of("\r\n"); if (e != std::string::npos) first.resize(e);
+    if (first == std::string("판 ") + LAYER_VERSION) return true;
+    DeleteFileW(p.c_str());
+    LOG("14단계 엔진: 예전 판에서 남은 튕김 표시(%s)를 지우고 다시 켬", W2U(rel).c_str());
+    return false;
+}
+static void EngOffFileWrite(const wchar_t *rel, const std::string &why) {
+    std::string s = std::string("판 ") + LAYER_VERSION + "\r\n" + why;
+    HANDLE h = CreateFileW((g_gameDir + rel).c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h != INVALID_HANDLE_VALUE) { DWORD w = 0; WriteFile(h, s.data(), (DWORD)s.size(), &w, nullptr); CloseHandle(h); }
+}
 static void EngInit() {   // DllMain (로그 열린 뒤)
     if (!g_exeOk) { LOG("14단계 엔진: 11월 5일판이 아니라 엔진 개선은 모두 꺼짐"); return; }
-    if (GetFileAttributesW((g_gameDir + kEngAsyncOffFile).c_str()) != INVALID_FILE_ATTRIBUTES) {
+    if (EngOffFileStillValid(kEngAsyncOffFile)) {
         g_engAsyncOff = 1;
-        LOG("14단계 엔진: 지난번 '순 계산 따로 하기'를 켠 채 게임이 튕겨 이 기능을 꺼 둠 (그래픽 탭에서 다시 켜면 풀림)");
+        LOG("14단계 엔진: 지난번 '순 계산 따로 하기'를 켠 채 게임이 튕겨 이 기능을 꺼 둠 (모드를 새 판으로 업데이트하면 다시 켜짐)");
     }
-    if (GetFileAttributesW((g_gameDir + kEngUpOffFile).c_str()) != INVALID_FILE_ATTRIBUTES) {
+    if (EngOffFileStillValid(kEngUpOffFile)) {
         g_engUpOff = 1;
-        LOG("14단계 엔진: 지난번 '그리기 자료 올리기 빠르게'를 켠 채 게임이 튕겨 이 기능을 꺼 둠 (그래픽 탭에서 다시 켜면 풀림)");
+        LOG("14단계 엔진: 지난번 '그리기 자료 올리기 빠르게'를 켠 채 게임이 튕겨 이 기능을 꺼 둠 (모드를 새 판으로 업데이트하면 다시 켜짐)");
     }
-    if (GetFileAttributesW((g_gameDir + kEngOvOffFile).c_str()) != INVALID_FILE_ATTRIBUTES) {
+    if (EngOffFileStillValid(kEngOvOffFile)) {
         g_engOvOff = 1;
-        LOG("14단계 엔진: 지난번 '지도 겹침 자료 올리기 빠르게'를 켠 채 게임이 튕겨 이 기능을 꺼 둠 (그래픽 탭에서 다시 켜면 풀림)");
+        LOG("14단계 엔진: 지난번 '지도 겹침 자료 올리기 빠르게'를 켠 채 게임이 튕겨 이 기능을 꺼 둠 (모드를 새 판으로 업데이트하면 다시 켜짐)");
     }
     g_crashHook = EngCrashHook;
     // E2·E3 는 실행 파일 코드가 풀린 뒤(엔진 스레드에서) 확인 — R17: DllMain 때 읽으면 원작과 다르게 보였음

@@ -631,7 +631,7 @@ static void Eng2Install() {
         }
     }
     if (g_engBarOk.load() < 0) EngBarInstall();   // E8 — 타이틀
-    if (g_engUpOk.load() < 0) EngUpInstall();     // E10 (R36) — 타이틀
+    if (g_engUpOk.load() < 0) { if (g_engUpWant.load()) EngUpInstall(); else g_engUpOk = 0; }   // E10 (R36) — 타이틀. R43 판정으로 늘 끔 → 호출 자리를 아예 안 바꿈(원작 그대로)
     if (g_engOvOk.load() < 0) EngOvInstall();     // E11 (R38) — 타이틀
     if (g_engPrepOk.load() < 0 && g_engPaceOk.load() >= 0) {   // E7 — E4 와 같은 때(타이틀)
         void **vt = (void **)(g_exeBase + kEngStratVt);

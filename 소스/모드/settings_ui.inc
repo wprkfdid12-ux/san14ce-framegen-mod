@@ -111,38 +111,12 @@ static UiItem g_uiItems[] = {
     {"hdr_gamma", L"어두운 곳 곡선", 2, {L"감마 2.2", L"sRGB"}, 0, 0,
      L"감마 2.2는 SDR 모니터에서 보던 어두운 곳 그대로, sRGB는 어두운 곳이 조금 더 밝아집니다.",
      [] { return g_hdrGamma.load(); }, [](int v) { g_hdrGamma = v; }, WhyHdrSub},
-    {"eng_slice", L"순 처리 부드럽게", 4, {L"끔", L"약하게", L"강하게", L"프레임 맞춤"}, 3, 0,
-     L"순(10일)마다 몰아서 하는 계산을 잘게 나눠, 그동안 프레임이 덜 떨어지게 합니다. 순 처리와 순 첫날에만 씁니다.\n강하게는 가장 부드럽지만 순이 조금 늦어지고, 프레임 맞춤은 초당 60장을 지킬 만큼만 나눕니다.",
-     [] { return std::max(0, std::min(3, g_engSliceWant.load())); }, [](int v) { g_engSliceWant = v; g_engSliceFitMs = 8; EngSliceApply(); },
-     [](int o) -> const wchar_t * { return (o > 0 && g_engSliceOk.load() == 0) ? L"다른 모드가 이 부분을 이미 바꿔 두어 쓸 수 없습니다." : nullptr; }},
-    {"eng_async", L"순 계산 따로 하기", 2, {L"끔", L"켬"}, 1, 0,
-     L"순(10일)이 바뀔 때 몰아서 하는 무거운 계산(수입·병참·정리 등)을 화면과 따로 돌려, 그동안에도 화면이 멈추지 않게 합니다.\n계산 내용과 순서는 그대로입니다. 켠 채 게임이 튕기면 다음 실행부터 저절로 꺼집니다.",
-     [] { return (g_engAsyncWant.load() && !g_engAsyncOff.load()) ? 1 : 0; }, [](int v) { EngAsyncSet(v); },
-     [](int o) -> const wchar_t * { return (o > 0 && g_engAsyncOk.load() == 0) ? L"다른 모드가 이 부분을 이미 바꿔 두었거나 게임 판이 달라 쓸 수 없습니다." : nullptr; }},
-    {"eng_prep", L"전략 화면 멈칫 없애기", 2, {L"끔", L"켬"}, 1, 0,
-     L"순이 바뀌어 전략 화면에 들어갈 때 한 번에 하던 거점 평가 계산(약 0.1초)을 화면과 따로 돌려, 그 순간 화면이 멈추지 않게 합니다.\n계산 내용과 결과는 그대로입니다.",
-     [] { return g_engPrepWant.load() ? 1 : 0; }, [](int v) { g_engPrepWant = v; },
-     [](int o) -> const wchar_t * { return (o > 0 && g_engPrepOk.load() == 0) ? L"다른 모드가 이 부분을 이미 바꿔 두었거나 게임 판이 달라 쓸 수 없습니다." : nullptr; }},
-    {"eng_hop", L"세력 넘어갈 때 기다림 줄이기", 2, {L"끔", L"켬"}, 1, 0,
-     L"컴퓨터 세력 차례가 넘어갈 때 게임이 화면 한 장에 하나씩 하던 '세력 내리기·다음 세력 올리기'를 같은 화면 안에서 이어서 합니다.\n세력마다 화면 2장만큼 빨리 넘어가며, 내 차례와 사건 창은 원작대로입니다.",
-     [] { return g_engHopWant.load() ? 1 : 0; }, [](int v) { g_engHopWant = v; },
-     [](int o) -> const wchar_t * { return (o > 0 && g_engHopOk.load() == 0) ? L"다른 모드가 이 부분을 이미 바꿔 두었거나 게임 판이 달라 쓸 수 없습니다." : nullptr; }},
-    {"eng_bar", L"세력 차례 표시 빠르게", 2, {L"끔", L"켬"}, 1, 0,
-     L"컴퓨터 세력 차례가 넘어갈 때 위쪽 세력 순서 막대가 4배 빨리 움직입니다.\n게임은 이 움직임이 끝나야 다음 세력으로 넘어가서, 순 경계가 그만큼 빨라집니다.",
-     [] { return g_engBarWant.load() ? 1 : 0; }, [](int v) { g_engBarWant = v; EngBarApply(); },
-     [](int o) -> const wchar_t * { return (o > 0 && g_engBarOk.load() == 0) ? L"다른 모드가 이 부분을 이미 바꿔 두었거나 게임 판이 달라 쓸 수 없습니다." : nullptr; }},
-    {"eng_ov", L"지도 겹침 자료 올리기 빠르게", 2, {L"끔", L"켬"}, 1, 0,
-     L"세력 색·이동 범위 같은 지도 겹침 자료를 매 프레임 그래픽카드에 올릴 때, 그래픽카드가 하던 일을 다 끝낼 때까지 기다리던 것을 없앱니다.\n올라가는 자료와 화면은 그대로입니다. 켠 채 게임이 튕기면 다음 실행부터 저절로 꺼집니다.",
-     [] { return (g_engOvWant.load() && !g_engOvOff.load()) ? 1 : 0; }, [](int v) { EngOvSet(v); },
-     [](int o) -> const wchar_t * { return (o > 0 && g_engOvOk.load() == 0) ? L"다른 모드가 이 부분을 이미 바꿔 두었거나 게임 판이 달라 쓸 수 없습니다." : nullptr; }},
-    {"eng_up", L"그리기 자료 올리기 빠르게", 2, {L"끔", L"켬"}, 0, 0,
-     L"게임이 부대 등의 그리기 자료를 그래픽카드에 올릴 때마다, 그래픽카드가 하던 일을 다 끝낼 때까지 기다리던 것을 없앱니다.\n대부분의 PC에서 프레임이 오르지 않아 기본은 꺼 둡니다. '지도 겹침 자료 올리기 빠르게'를 켜야 작동하고, 자료와 화면은 그대로입니다.",
-     [] { return (g_engUpWant.load() && !g_engUpOff.load()) ? 1 : 0; }, [](int v) { EngUpSet(v); },
-     [](int o) -> const wchar_t * { return (o > 0 && g_engUpOk.load() == 0) ? L"다른 모드가 이 부분을 이미 바꿔 두었거나 게임 판이 달라 쓸 수 없습니다." : (o > 0 && !(g_engOvWant.load() && !g_engOvOff.load())) ? L"'지도 겹침 자료 올리기 빠르게'를 켜야 작동합니다." : nullptr; }},
-    {"eng_pace", L"날짜 진행 밀림 없애기", 2, {L"끔", L"켬"}, 1, 0,
-     L"하루 계산이 다음 프레임으로 밀려도 날짜가 늦어지지 않게, 밀린 계산을 하는 프레임도 하루 기다림에 넣습니다.\n계산 내용과 순서는 그대로입니다.",
-     [] { return g_engPaceWant.load() ? 1 : 0; }, [](int v) { g_engPaceWant = v; },
-     [](int o) -> const wchar_t * { return (o > 0 && g_engPaceOk.load() == 0) ? L"다른 모드가 이 부분을 이미 바꿔 두었거나 게임 판이 달라 쓸 수 없습니다." : nullptr; }},
+    // 14단계 엔진 성능 향상: 항목마다 켬·끔을 두지 않고 하나로 묶음 (2026-12-05 본인 결정 — 받아 쓰는 사람이 어지럽지 않게, 설치하면 켜진 채로).
+    //  끄면 7가지 모두 원작대로, 켜면 7가지 모두 켜고 지난번 튕겨서 저절로 꺼진 것도 다시 켬. '그리기 자료 올리기 빠르게'(E10)는 R43 판정으로 늘 끔.
+    {"eng_all", L"엔진 성능 향상", 2, {L"끔", L"켬"}, 1, 0,
+     L"턴이 넘어갈 때 몰리는 계산을 화면과 따로 돌려 끊김을 줄이고, 컴퓨터 세력 차례를 더 빨리 넘깁니다. 계산 결과는 원작 그대로입니다.\n문제가 생겼을 때만 끄십시오. 다시 켜면 튕겨서 저절로 꺼졌던 부분도 함께 켜집니다.",
+     [] { return g_engAllWant.load(); }, [](int v) { EngAllSet(v); },
+     [](int o) -> const wchar_t * { return (o > 0 && !g_exeOk) ? L"11월 5일 업데이트판에서만 쓸 수 있습니다." : nullptr; }},
     {"al2", L"안티랙 2", 2, {L"끔", L"켬"}, 1, 0,
      L"AMD 그래픽카드의 입력 지연 줄이기입니다. FSR 프레임 제한도 맡습니다.",
      [] { return g_al2Want.load(); }, [](int v) { g_al2Want = v; },
@@ -166,7 +140,6 @@ static std::wstring UiFile() { return g_gameDir + L"SAN14_DLSS\\설정.txt"; }
 static void UiSave() {
     std::string s = "# 삼국지14 DLSS 모드 설정 (게임 환경설정의 '그래픽' 탭이 씀)\r\n";
     for (auto &it : g_uiItems) s += Fmt("%s=%d\r\n", it.key, it.get());
-    s += "eng_slice_fit=1\r\n";   // R30: '순 처리 부드럽게' 새 기본값(프레임 맞춤)으로 옮긴 뒤 저장한 파일 표시
     HANDLE h = CreateFileW(UiFile().c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) { LOG("설정 저장 실패 (%lu)", GetLastError()); return; }
     DWORD wr = 0; WriteFile(h, s.data(), (DWORD)s.size(), &wr, nullptr); CloseHandle(h);
