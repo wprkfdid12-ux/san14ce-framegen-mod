@@ -85,3 +85,21 @@ const int C_PSSetSamplers = SLOT(ID3D11DeviceContext, PSSetSamplers);
 const int C_PSGetSamplers = SLOT(ID3D11DeviceContext, PSGetSamplers);
 const int C_PSSetShader = SLOT(ID3D11DeviceContext, PSSetShader);
 const int C_UpdateSubresource = SLOT(ID3D11DeviceContext, UpdateSubresource);
+
+/* 14단계 성능 측정: 그리기 호출 세기 */
+const int C_DrawIndexed = SLOT(ID3D11DeviceContext, DrawIndexed);
+const int C_DrawIndexedInstanced = SLOT(ID3D11DeviceContext, DrawIndexedInstanced);
+const int C_DrawInstanced = SLOT(ID3D11DeviceContext, DrawInstanced);
+const int C_Dispatch = SLOT(ID3D11DeviceContext, Dispatch);
+const int C_ExecuteCommandList = SLOT(ID3D11DeviceContext, ExecuteCommandList);
+
+/* S14-R34: D3D12 장치 — 그래픽 자원 만들기 (성능 시험 때만 걸어 누가 만들고 안 지우나 셈) */
+const int D12_CreateCommittedResource = SLOT(ID3D12Device, CreateCommittedResource);
+const int D12_CreateHeap = SLOT(ID3D12Device, CreateHeap);
+const int D12_CreatePlacedResource = SLOT(ID3D12Device, CreatePlacedResource);
+const int D12_CreateCommittedResource1 = SLOT(ID3D12Device4, CreateCommittedResource1);
+const int D12_CreateHeap1 = SLOT(ID3D12Device4, CreateHeap1);
+const int D12_CreateCommittedResource2 = SLOT(ID3D12Device8, CreateCommittedResource2);
+const int D12_CreatePlacedResource1 = SLOT(ID3D12Device8, CreatePlacedResource1);
+const int D12_CreateCommittedResource3 = SLOT(ID3D12Device10, CreateCommittedResource3);
+const int D12_CreatePlacedResource2 = SLOT(ID3D12Device10, CreatePlacedResource2);

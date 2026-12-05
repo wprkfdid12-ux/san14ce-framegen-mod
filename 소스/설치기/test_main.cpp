@@ -128,7 +128,7 @@ static void Tests() {
         P.writeAll(Root + "/game/_SAN14_SeasonMap_installed.txt", "계절 맵 v26k57 설치\n", e);
         P.mkdirs(Root + "/game/SAN14_기록/DLSS_기록/평소_최근");
         P.writeAll(Root + "/game/SAN14_기록/DLSS_기록/평소_최근/기록.log", "[ 10.1] 리플렉스 켬, 프레임 상한 157.0 fps → 0\n[ 17.0] DLSS 설정: 단계 DLAA, 출력 2560x1440, 모델 자동(엔비디아 권장) → 0\n[ 17.1] 프레임 생성 켬 2배 → 0\n[ 20.0] 9단계 설정: HDR 켬(윈도우 HDR 일 때)\n[ 44.3] 구간 프레임 (16.8초, 화면 2560x1440): 실제 75.3 fps → 화면에 150.7 fps, 프레임 생성 켜진 프레임 100%\n", e);
-        App A(P); A.Start(); int on = 0; for (auto &m : A.mods) on += m.state == 1; CHECK(on == 6, "모드 6개 알아봄(맵 확장 포함)");
+        App A(P); A.Start(); int on = 0; for (auto &m : A.mods) on += m.state == 1; CHECK(on == 5, "모드 5개 알아봄(맵 확장 포함, AI 모드는 안 셈)");
         bool sv = false; for (auto &m : A.mods) if (m.name == "계절 맵" && m.ver == "v26k57") sv = true; CHECK(sv, "계절 맵 판 v26k57 읽음");
         CHECK(A.applied.have && A.applied.ok == 1, "게임 적용 확인: 정상");
         CHECK(A.applied.summary.find("프레임 생성 2배") != std::string::npos && A.applied.summary.find("DLAA") != std::string::npos && A.applied.summary.find("HDR") != std::string::npos && A.applied.summary.find("리플렉스") != std::string::npos, ("켜진 기능 요약: " + A.applied.summary).c_str());

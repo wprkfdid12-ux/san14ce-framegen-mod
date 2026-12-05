@@ -179,9 +179,10 @@ public:
         auto l = A.Latest();
         chips.push_back((l && !l->game.empty() ? l->game : std::string("11월 5일 업데이트판")) + " 전용");
         chips.push_back("통합패치 함께");
-        chips.push_back("계절 맵 · 2D · 기색 · AI 모드 함께");
+        chips.push_back("계절 맵 · 2D · 기색 모드 함께");
         float cx = 36; Fnt cf = F(14);
         for (auto &s : chips) { float w = c.tw(s, cf) + 22; Rc rr{cx, 190, w, 30}; c.round(rr, 0, C(0x281e14, 166), C(0x8a6b3c), 1); TC(c, s, cf, 0xead6ab, rr); cx += w + 8; }
+        { std::string s = "새 기능 · 엔진 성능 향상"; Fnt ef = F(14, true); float w = c.tw(s, ef) + 22; Rc rr{cx, 190, w, 30}; c.round(rr, 0, C(RED, 60), C(RED), 1.5f); TC(c, s, ef, 0xffd9c9, rr); }   // v1.1.0
     }
     void DrawVer(Canvas &c) {
         Rc r{24, 280, 673, 104};
@@ -314,7 +315,7 @@ public:
         for (auto x : cut) if (g.compare(0, strlen(x), x) == 0) { g = g.substr(strlen(x)); if (strstr(x, "Radeon")) g = "라데온 " + g; break; }
         return g;
     }
-    struct Feat { std::string n, d, b; int k; };   // k: 0 됨 1 일부 2 안 됨
+    struct Feat { std::string n, d, b; int k; bool nw = false; };   // nw: 새 기능 표시   // k: 0 됨 1 일부 2 안 됨
     std::vector<Feat> Features() {
         auto &s = A.sys; bool nv = s.vendor == 0x10DE, amd = s.vendor == 0x1002, rtx = s.rtxGen >= 20, dg = s.rtxGen >= 40, mfg = s.rtxGen >= 50;
         std::vector<Feat> v;
@@ -322,7 +323,8 @@ public:
         std::string fgd = "진짜 프레임 사이에 새 프레임을 끼워 부드럽게. RTX 40 이상은 DLSS, 그 밖(라데온·인텔·RTX 20·30)은 FSR";
         if (dg && s.hags == 0) { fgb = "예약 기능 꺼짐"; fgk = 1; fgd = "DLSS 프레임 생성은 윈도우 '하드웨어 가속 GPU 예약'을 켜야 됩니다 (설정 → 디스플레이 → 그래픽)"; }
         v.push_back({"프레임 생성", fgd, fgb, fgk});
-        v.push_back({"반응 줄이기", "프레임 생성으로 늦어지는 반응을 줄입니다 (엔비디아 리플렉스 / 라데온 안티랙 2)", nv ? "✔ 리플렉스" : amd ? "✔ 안티랙 2" : "없음", nv || amd ? 0 : 2});
+        v.push_back({"엔진 성능 향상", "턴(순)이 넘어갈 때 몰리는 계산을 화면과 따로 돌려 끊김을 1/3로, 컴퓨터 세력 차례도 더 빨리 넘어갑니다. 계산 결과는 원작 그대로", "✔ 켬", 0, true});
+        v.push_back({"반응 줄이기", "프레임 생성으로 늦어지는 반응을 줄입니다 (리플렉스 / 안티랙 2)", nv ? "✔ 리플렉스" : amd ? "✔ 안티랙 2" : "없음", nv || amd ? 0 : 2});
         v.push_back({"DLSS 업스케일 · DLAA", "낮은 해상도를 모니터 해상도로 복원, 같으면 계단만 지움", rtx ? "✔ 됨" : "RTX 전용", rtx ? 0 : 2});
         v.push_back({"DLSS 화질", "자동 · 가볍게 · 선명하게 · 더 선명하게", rtx ? "✔ 됨" : "RTX 전용", rtx ? 0 : 2});
         v.push_back({"HDR", "밝은 곳은 더 밝게, 색은 살아 있게 (윈도우 HDR 필요)", s.hdr == 1 ? "✔ 됨" : s.hdr == 0 ? "HDR 꺼짐" : "확인 못 함", s.hdr == 1 ? 0 : 2});
@@ -341,6 +343,7 @@ public:
         for (auto &f : Features()) {
             Fnt bf = F(12.5f, true); float bw = c.tw(f.b, bf) + 16;
             T(c, f.n, F(15.5f, true), CREAM, b.x, y);
+            if (f.nw) { Fnt nf2 = F(11.5f, true); float nx = b.x + c.tw(f.n, F(15.5f, true)) + 8, nw2 = c.tw("새 기능", nf2) + 12; Rc nr{nx, y + 3, nw2, 18}; c.round(nr, 2, C(RED), Col{0, 0, 0, 0}, 0); TC(c, "새 기능", nf2, 0xffffff, nr); }
             Rc br{b.x + b.w - bw, y + 2, bw, 22};
             uint32_t col = f.k == 0 ? GREEN : f.k == 1 ? ORANGE : 0x8a7a60, line = f.k == 0 ? 0x4f7a4c : f.k == 1 ? 0x8a6233 : 0x4a3d2c;
             c.round(br, 0, f.k == 2 ? Col{0, 0, 0, 0} : C(col, 20), C(line), 1); TC(c, f.b, bf, col, br);

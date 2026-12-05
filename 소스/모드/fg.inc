@@ -162,6 +162,20 @@ typedef int64_t(*PFN_Loop)(int64_t, int64_t, int64_t, int64_t);  // 원래는 �
 static PFN_Loop o_Loop;
 static std::atomic<int> g_preciseWant{1};
 static std::atomic<uint32_t> g_presentTid{0};
+// 14단계 성능 측정 (perf.inc) — 평소엔 꺼짐
+#ifdef SAN14_MEASURE
+static std::atomic<int> g_pfMode{0};             // 0 끔, 1 측정, 2 자동 시험
+#else
+struct ConstOff { constexpr int load(std::memory_order = std::memory_order_seq_cst) const { return 0; } };
+static constexpr ConstOff g_pfMode{};            // 정식판: 측정 없음 — 늘 0 이라 측정 갈래는 컴파일러가 통째로 뺌
+#endif
+static std::atomic<uint32_t> g_pfLogicTid{0};
+static std::atomic<int64_t> g_pfLoopT0{0};       // 계산 줄이 지금 한 바퀴 안에 있으면 시작 시각
+static void PfLoopDone(int64_t t0, int64_t t1);
+static void PfBeforeLoop();
+static void EngSliceFrame();   // R27: 순 처리 동안만 몫 줄이기 (engine.inc)
+static void PfMapCount(ID3D11Resource *r, D3D11_MAP t);
+static void PfCtxHooks();   // S14-R13: 게임이 그리기 함수 자리를 외워 두기 전에 걸어야 셈
 static uint32_t g_loopSincePresent = 0, g_loopLastTid = 0, g_loopSameRun = 0, g_loopMismatchLogged = 0;
 static uint64_t g_loopCalls = 0, g_preciseFrames = 0;
 static bool g_usePreciseNext = false, g_precisePrev = false, g_loopEnabledLogged = false;
@@ -346,12 +360,23 @@ static int64_t Hk_Loop(int64_t a, int64_t b, int64_t c, int64_t d) {
     g_loopCalls++;
     g_loopSincePresent++;
     g_loopLastTid = tid;
+    EngSliceFrame();
     if (g_usePreciseNext && g_loopSincePresent == 1 && tid == g_presentTid.load() && g_fg.slOk && g_fg.token) {
         if (g_sl.rSleep) g_sl.rSleep(*g_fg.token);
         Pcl(sl::PCLMarker::eSimulationStart);
         g_preciseFrames++;
     }
-
+    if (g_pfMode.load(std::memory_order_relaxed)) {   // 14단계: 한 바퀴 시간
+        g_pfLogicTid.store(tid, std::memory_order_relaxed);
+        PfBeforeLoop();   // 자동 시험: 이어하기·진행 누르기·하루 넘어감 (프레임 사이)
+        int64_t t0 = Qpc();
+        g_pfLoopT0.store(t0, std::memory_order_relaxed);
+        int64_t r = o_Loop(a, b, c, d);
+        int64_t t1 = Qpc();
+        g_pfLoopT0.store(0, std::memory_order_relaxed);
+        PfLoopDone(t0, t1);
+        return r;
+    }
     return o_Loop(a, b, c, d);
 }
 static void InstallLoopHook() {
@@ -415,6 +440,9 @@ static PFN_PSSetSmp o_PSSetSamplers;
 static PFN_VSSetCB o_VSSetCB;
 static PFN_PSSetSRV o_PSSetSRV;
 static PFN_Map o_Map;
+static void (*g_saMapFn)(ID3D11DeviceContext *, ID3D11Resource *, int, int64_t, int64_t, const uintptr_t *) = nullptr;
+static void (*g_ovMapFn)(ID3D11Resource *, int) = nullptr;   // S14-R38 E11: 지도 겹침 그림자 — 다른 길로 열림 보기
+static void (*g_ovUnmapFn)(ID3D11Resource *) = nullptr;     // S14-R38 E11: 우리 임시 버퍼를 닫을 때 그림자 옮겨 쓰기   // S14-R35: Map 을 누가·어느 스레드에서 (시험 때만)
 static PFN_Unmap o_Unmap;
 static PFN_OMSetRT o_OMSetRT;
 static PFN_OMSetRTUAV o_OMSetRTUAV;
@@ -599,7 +627,11 @@ static void STDMETHODCALLTYPE Hk_PSSetShader(ID3D11DeviceContext *c, ID3D11Pixel
 typedef void(STDMETHODCALLTYPE *PFN_UpdSub)(ID3D11DeviceContext *, ID3D11Resource *, UINT, const D3D11_BOX *, const void *, UINT, UINT);
 static PFN_UpdSub o_UpdSub;
 static void STDMETHODCALLTYPE Hk_UpdSub(ID3D11DeviceContext *, ID3D11Resource *, UINT, const D3D11_BOX *, const void *, UINT, UINT);
+#ifdef SAN14_MEASURE
 static std::atomic<bool> g_saOn{false};
+#else
+static constexpr ConstOff g_saOn{};              // 정식판: 끊김 원인 재기 없음
+#endif
 static inline void SaAdd(int k, int64_t t0, uint64_t bytes);
 struct CtxHook { const int *slot; void *fn; void **orig; const char *name; };
 static CtxHook g_ctxHooks[] = {
@@ -696,8 +728,11 @@ static void SrCbFinish(int i, bool isCam);
 static void SrCamUpdated(const float *v);
 static HRESULT STDMETHODCALLTYPE Hk_Map(ID3D11DeviceContext *c, ID3D11Resource *r, UINT sub, D3D11_MAP t, UINT fl, D3D11_MAPPED_SUBRESOURCE *m) {
     int64_t mt0 = g_saOn.load(std::memory_order_relaxed) ? Qpc() : 0;
+    if (g_ovMapFn && r && (t == D3D11_MAP_READ || t == D3D11_MAP_WRITE || t == D3D11_MAP_READ_WRITE)) g_ovMapFn(r, (int)t);
     HRESULT hr = o_Map(c, r, sub, t, fl, m);
     if (mt0) SaAdd(SA_MAP, mt0, 0);
+    if (mt0 && g_saMapFn) g_saMapFn(c, r, (int)t, mt0, Qpc(), (const uintptr_t *)__builtin_frame_address(0));
+    if (g_pfMode.load(std::memory_order_relaxed) && SUCCEEDED(hr)) PfMapCount(r, t);
     if (c == g_L.imm && SUCCEEDED(hr) && r && sub == 0) SrCbMap(r, t, m);   // 8단계: 흔들기 중이면 우리 메모리를 줌
     if (r && r == (ID3D11Resource *)g_fg.camCB && c == g_L.imm && SUCCEEDED(hr) && m && t != D3D11_MAP_READ) g_fg.camMapPtr = m->pData;
     return hr;
@@ -729,6 +764,7 @@ static void STDMETHODCALLTYPE Hk_Unmap(ID3D11DeviceContext *c, ID3D11Resource *r
         }
     }
     if (shadow >= 0) SrCbFinish(shadow, isCam);
+    if (g_ovUnmapFn && r) g_ovUnmapFn(r);   // E11: 그림자 → 우리 임시 버퍼 (닫기 직전)
     o_Unmap(c, r, sub);
 }
 static void InstallCtxHooks() {
@@ -747,6 +783,7 @@ static void InstallCtxHooks() {
         s += Fmt(" %s=%d(%s)", h.name, ok, ModOf(*h.orig).c_str());
     }
     LOG("게임 문맥 감시 자리 걸기: 함수표 %s,%s", ModOf(vt).c_str(), s.c_str());
+    if (g_pfMode.load()) PfCtxHooks();   // 14단계 측정: 그리기 호출 세기 (R12 까진 첫 넘기기 때 걸어서 0 으로 나옴)
 }
 static void CheckCtxHooks() {}
 
@@ -1292,7 +1329,7 @@ static void FgAfterPresent() {
             ro.mode = rm ? sl::ReflexMode::eLowLatency : sl::ReflexMode::eOff;
             ro.frameLimitUs = (uint32_t)lw;
             sl::Result rr = g_sl.rSetOpt(ro);
-            LOG("리플렉스 %s, 프레임 상한 %s → %d", rm ? "켬" : "끔(시험: 리플렉스 없는 카드 흉내)", lw ? Fmt("%.1f fps", 1e6 / lw).c_str() : "없음", (int)rr);
+            LOG("리플렉스 %s, 프레임 상한 %s → %d", rm ? "켬" : "끔(설정)", lw ? Fmt("%.1f fps", 1e6 / lw).c_str() : "없음", (int)rr);
             g_reflexLimitSet = lw;
             modeSetR = rm;
         }
@@ -1661,4 +1698,5 @@ static CapResult CaptureFrames(const wchar_t *prefix, int n, WORD holdScan, bool
 #include "stutter.inc"
 #include "tmdump.inc"
 #include "assets.inc"
+#include "engine.inc"   // 14단계: 엔진 성능 향상 (설정 탭 항목이 씀)
 #include "settings_ui.inc"

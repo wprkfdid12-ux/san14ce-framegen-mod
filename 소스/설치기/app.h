@@ -8,7 +8,7 @@
 
 namespace fg {
 
-static const int kInstallerVer = 1;                       // 설치기 판 (깃허브 index.json "installer" 와 비교)
+static const int kInstallerVer = 2;                       // 설치기 판 (깃허브 index.json "installer" 와 비교)
 static const char *kOwner = "wprkfdid12-ux";
 static const char *kRepos[] = {"san14ce-framegen-mod", "san14ce-dlss-mod"};   // 앞이 기본, 뒤는 이름 바꾸기 전 주소
 static const char *kModDir = "SAN14_DLSS";
@@ -171,7 +171,6 @@ public:
         add("계절 맵", "d3d11.dll", has("SeasonSync.dll") || has("_SAN14_SeasonMap_installed.txt"), sv);
         add("2D 모드", "d3d11_chain.dll", has("d3d11_chain.dll") || has("San14_2D"), "");
         add("기색 모드", "SAN14_Condition.dll", has("SAN14_Condition.dll"), "");
-        add("AI 모드", "dinput8.dll", has("dinput8.dll") && (has("AI_TacticsMod") || has("AI모드_설치관리자.exe")), "");
         if (has("version.dll") && has("SAN14CE_MapExpand.ini")) add("맵 확장", "version.dll", true, "");   // 공개 전 모드 — 깔려 있을 때만 보임
         // 우리 자리(xinput1_3.dll)를 다른 모드가 쓰고 있으면 경고
         if (has("xinput1_3.dll") && !IsOurProxy(Join(game, "xinput1_3.dll"))) { ModHit h; h.name = "다른 xinput1_3.dll"; h.file = "xinput1_3.dll"; h.state = 2; h.ver = "자리 겹침"; mods.push_back(h); }

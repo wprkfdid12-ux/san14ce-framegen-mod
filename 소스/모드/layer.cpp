@@ -29,6 +29,8 @@
 #include <cctype>
 #include <new>
 #include <functional>
+#include <array>
+#include <utility>
 #include "x64len.h"
 #include "sl.h"
 #include "sl_consts.h"
@@ -37,8 +39,13 @@
 #include "sl_pcl.h"
 #include "sl_dlss.h"
 
-#ifdef SAN14_RELEASE
-#define LAYER_VERSION "v1.0.5 (S13-R5 정식판)"
+#if !defined(SAN14_RELEASE) || defined(SAN14_PERF)
+#define SAN14_MEASURE 1   // 측정·시험 코드를 넣는 판 (시험판·성능 측정판). 정식판(SAN14_RELEASE 만)에는 하나도 안 넣음
+#endif
+#if defined(SAN14_RELEASE) && defined(SAN14_PERF)
+#define LAYER_VERSION "v1.0.5 + 14단계 성능 측정판 (S14-R43 E10 켬/끔 판정 — 20분 · 순마다 번갈아 · 달·해 고르게)"
+#elif defined(SAN14_RELEASE)
+#define LAYER_VERSION "v1.1.0 (S14 정식판 — 엔진 성능 향상)"
 #else
 #define LAYER_VERSION "S13-R5-20261129"
 #endif
@@ -186,12 +193,14 @@ static bool Readable(const void *p, size_t n) {
 // 첫 기회 예외도 보이므로(드라이버가 스스로 처리하는 것 포함) 6번까지만 적음. 마지막 줄이 실제 튕김일 가능성이 큼
 static volatile LONG g_vehCount = 0;
 static PVOID g_vehHandle = nullptr;
+static void (*g_crashHook)(DWORD code) = nullptr;   // 14단계 R18: 엔진 개선이 튕김을 보고 스스로 꺼지게
 static LONG CALLBACK CrashVeh(EXCEPTION_POINTERS *ep) {
     DWORD code = ep->ExceptionRecord->ExceptionCode;
     if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_ILLEGAL_INSTRUCTION && code != EXCEPTION_STACK_OVERFLOW &&
         code != EXCEPTION_INT_DIVIDE_BY_ZERO && code != EXCEPTION_PRIV_INSTRUCTION && code != EXCEPTION_BREAKPOINT &&
         code != 0xC0000409 && code != 0xC0000374 && code != 0xC0000602)
         return EXCEPTION_CONTINUE_SEARCH;
+    if (g_crashHook && code != EXCEPTION_BREAKPOINT) g_crashHook(code);
     LONG n = InterlockedIncrement(&g_vehCount);
     if (n > 6) return EXCEPTION_CONTINUE_SEARCH;
     std::string s = Fmt("[예외 %ld] 코드 0x%08lX, 자리 %s, 스레드 %lu", n, code, ModOf(ep->ExceptionRecord->ExceptionAddress).c_str(), GetCurrentThreadId());
@@ -921,7 +930,11 @@ static std::vector<FrameRec> g_frames;
 static std::vector<float> g_copyUs[3];  // 방식별 (1 바로, 2 옮겨 담기)
 static std::atomic<int> g_phase{0};
 static std::atomic<bool> g_wantB{false}, g_switchFailed{false}, g_testStarted{false}, g_testDone{false};
+#ifdef SAN14_RELEASE
+static constexpr bool g_keepMode = true;   // 정식판: 늘 켜 둠 — 시험 갈래는 컴파일러가 통째로 뺌
+#else
 static bool g_keepMode = false;  // SAN14_DLSS\keep.txt 가 있으면: 시험 없이 늘 켜 둠 (프레임 생성 켬, 표시 안 지움)
+#endif
 static std::atomic<int> g_bVar{1};  // B 방식: 1 바로(가짜 화면을 DX12 가 읽음, DX11 이 복사 끝날 때까지 기다림), 2 옮겨 담기(DX11 이 공유 텍스처에 복사)
 static std::atomic<int> g_resizeCalls{0}, g_fsCalls{0}, g_occluded{0};
 static double g_lastPresentT;
@@ -1257,6 +1270,11 @@ static HRESULT GetRealBuffers(Proxy *p) {
     return S_OK;
 }
 #include "fg.inc"
+#ifdef SAN14_MEASURE
+#include "perf.inc"   // 14단계: 엔진 성능 측정 · 자동 시험 (평소엔 꺼짐)
+#else
+#include "perf_rel.inc"   // 정식판: 측정·자동 시험은 아예 안 넣음 — 기능이 쓰는 도움 함수만
+#endif
 
 static HRESULT CreateReal(Proxy *p) {
     if (!InitB(p)) return E_FAIL;
@@ -1710,6 +1728,7 @@ static HRESULT PresentCore(Proxy *p, UINT sync, UINT flags) {
     double presUs = 0;
     int mode;
     NoticeTick();
+    PfPresentTick();   // 14단계 측정 (꺼져 있으면 바로 돌아감)
     // v1.0.1: 아래 모드의 프레임 일 (계절 맵 예전 엔진의 '몇 월' 값 등) — 잠금 밖에서 (그 모드가 화면판 함수를 불러도 막히지 않게)
     if (!(flags & DXGI_PRESENT_TEST) && p->mode == 1 && p->keep) KeepPresent(p);
     {
@@ -1740,6 +1759,7 @@ static HRESULT PresentCore(Proxy *p, UINT sync, UINT flags) {
     if (hr == DXGI_STATUS_OCCLUDED) g_occluded++;
     double now = TicksMs(Qpc() - g_t0);
     double ourUs = TicksMs(Qpc() - t0) * 1000.0 - presUs;
+    PfPresentDone(presUs, ourUs);   // R40: 번갈아 4가지별 넘기기 안 시간
     FrameRec r;
     r.t = now;
     r.dt = g_lastPresentT > 0 ? (float)(now - g_lastPresentT) : 0.f;
@@ -1749,6 +1769,7 @@ static HRESULT PresentCore(Proxy *p, UINT sync, UINT flags) {
     r.fg = (uint8_t)(g_fg.modeSet == 1); r.pres = (uint8_t)std::min<uint32_t>(g_fg.presentedLast, 255); r.valid = (uint8_t)g_fg.frameValid;
     g_renderTid.store(GetCurrentThreadId(), std::memory_order_relaxed);
     SaTake(r.sa);
+    if (g_pfMode.load(std::memory_order_relaxed)) PfFrameSa(r.sa, r.dt);   // 14단계: 끊긴 프레임에 셰이더·그림 만들기가 있었는지
     AcquireSRWLockExclusive(&g_frLock);
     if (!g_testDone.load() && g_frames.size() < 400000) g_frames.push_back(r);
     ReleaseSRWLockExclusive(&g_frLock);
@@ -2273,7 +2294,8 @@ static bool InitLink(ID3D11Device *d, ID3D11DeviceContext *c) {
     InstallCtxHooks();
     InstallShaderCapture(d);   // 셰이더 지문(늘, 진짜 HDR) + 시험 때 톤맵 셰이더 뽑기
     InstallStutterProbe(d);    // 11단계: 끊김 원인 재기 (시험 때만)
-    if (g_fg.slOk) InstallLoopHook();
+    InstallResProbe(L.d12);    // S14-R34: DX12 자원·우리 DX11 그림도 누가 만들고 안 지우나 (14단계 자동 시험 때만)
+    InstallLoopHook();   // v1.0.6: 게임 시간 맞추기·14단계 측정도 이 자리를 씀 (예전엔 스트림라인이 될 때만)
     L.ok = true;
     LOG("DX12 준비 끝: 장치·명령 줄·공유 펜스 2개 (시간 눈금 %llu), 스트림라인 %s, DLSS-G %s", (unsigned long long)L.tsFreq,
         g_fg.slOk ? "연결됨" : g_fg.slWhy.c_str(), g_fg.dlssgOk ? "지원" : g_fg.dlssgWhy.c_str());
@@ -2302,7 +2324,7 @@ static HRESULT WINAPI Hk_CreateDevice(IDXGIAdapter *a, D3D_DRIVER_TYPE t, HMODUL
         LOG("게임 렌더러 자리를 스택에서 못 찾음 → 장치·문맥을 둘 다 받는 첫 호출을 게임 장치로 봄");
     }
     if (SUCCEEDED(hr) && d && pick) {
-        if (g_L.dev) LOG("게임 렌더러 장치가 다시 만들어짐 — 이 시험판은 첫 장치만 씀");
+        if (g_L.dev) LOG("게임 렌더러 장치가 다시 만들어짐 — 이 모드는 첫 장치만 씀");
         else InitLink(d, c);
     }
     return hr;
@@ -4207,7 +4229,7 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID reserved) {
         wchar_t sub[64];
         swprintf(sub, 64, L"%04u%02u%02u_%02u%02u%02u_12단계", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
 #ifdef SAN14_RELEASE
-        g_keepMode = true;   // 정식판: 시험 없이 늘 켜 둠 (시험 도구는 안 돎)
+        // 정식판: g_keepMode 는 늘 참(상수)
 #else
         g_keepMode = GetFileAttributesW((g_gameDir + L"SAN14_DLSS\\keep.txt").c_str()) != INVALID_FILE_ATTRIBUTES;
 #endif
@@ -4223,6 +4245,8 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID reserved) {
         LOG("삼국지14 DLSS 모드 층 %s (9단계 HDR + 7단계 FSR + 8단계 업스케일) — 게임 판 확인 %s (exe %s)", LAYER_VERSION, g_exeOk ? "맞음" : "다름", W2U(exe).c_str());
         g_vehHandle = AddVectoredExceptionHandler(1, CrashVeh);
         { HANDLE th = CreateThread(nullptr, 0, WatchThread, nullptr, 0, nullptr); if (th) CloseHandle(th); }   // v1.0.3: 감시
+        PfInit();   // 14단계: 성능측정.txt / 성능시험.txt 가 있을 때만
+        EngInit();  // 14단계: 엔진 성능 향상 (잠금 회전 대기 등 — 설정 탭 항목)
         {
             std::wstring d = g_gameDir + L"SAN14_DLSS\\";
             auto has = [&](const wchar_t *f) { return GetFileAttributesW((d + f).c_str()) != INVALID_FILE_ATTRIBUTES; };
