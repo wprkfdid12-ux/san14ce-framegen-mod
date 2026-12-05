@@ -174,11 +174,12 @@ static std::atomic<int64_t> g_pfLoopT0{0};       // 계산 줄이 지금 한 바
 static void PfLoopDone(int64_t t0, int64_t t1);
 static void PfBeforeLoop();
 // 대화 창 동안 프레임 생성 잠깐 끔 (2026-12-05 제보: 대사·포로 처우·승진 칙서를 클릭할 때 반응이 한 박자 늦음)
-//  계산 줄이 한 바퀴를 마칠 때마다 상태 쌓음 위 2칸 이름을 봄 → 대화류면 지금부터 0.3초까지 끔(연달아 클릭해도 한 번만 바뀜)
-static std::atomic<int64_t> g_fgDlgUntil{0};     // 이 시각(Qpc)까지 프레임 생성 끔
+//  계산 줄이 한 바퀴를 마칠 때마다 상태 쌓음 위 2칸 이름을 봄 → 대화류면 끔. 창이 사라진 뒤 2바퀴(0.02~0.03초)만 더 기다렸다 다시 켬
+//  (대사를 넘길 때 창이 한 바퀴 닫혔다 다시 뜨는 정도는 이어 붙임 — 끊겼다 다시 뜨는 알림은 창마다 끄고 켬, 바뀌는 순간이 창이 열리고 닫히는 그 프레임)
+static std::atomic<int> g_fgDlgHold{0};          // 남은 바퀴 수 (0 이면 켜도 됨)
 static std::atomic<int64_t> g_fgDlgSeenAt{0};    // 처음 대화 창을 본 시각 (끄기까지 걸린 시간 재기용, 측정판)
 static void FgDialogTick();                      // engine2.inc
-static inline bool FgDialogHold() { int64_t u = g_fgDlgUntil.load(std::memory_order_relaxed); return u && Qpc() < u; }
+static inline bool FgDialogHold() { return g_fgDlgHold.load(std::memory_order_relaxed) > 0; }
 static void EngSliceFrame();   // R27: 순 처리 동안만 몫 줄이기 (engine.inc)
 static void PfMapCount(ID3D11Resource *r, D3D11_MAP t);
 static void PfCtxHooks();   // S14-R13: 게임이 그리기 함수 자리를 외워 두기 전에 걸어야 셈
@@ -1279,6 +1280,13 @@ static void FgRecord(Proxy *p, ID3D12GraphicsCommandList *L) {
             else if (g_fg.modeSet != 1) waitN = -1;   // 원래 꺼져 있었음
             else if (++waitN > 30) { if (logN++ < 60) LOG("대화 창 → 프레임 생성 끔: 30번 넘기도록 안 꺼짐"); waitN = -1; }
         }
+        // 대화 창 때문에 끄고 켤 때: 바뀐 직후 넘기기 간격 3개 (튀는지 보기)
+        static int64_t lastQ = 0; static int after = 0, togN = 0; static bool prevOn = true; static std::string iv;
+        int64_t q = Qpc(); double gap = lastQ ? TicksMs(q - lastQ) : 0; lastQ = q;
+        if (after > 0) { iv += Fmt(" %.1f", gap); if (--after == 0 && togN++ < 80) LOG("대화 창 끄고 켜기 뒤 넘기기 간격(ms):%s", iv.c_str()); }
+        bool nowOn = on;
+        if (nowOn != prevOn && (dlgHold || g_fgDlgSeenAt.load())) { after = 3; iv = nowOn ? " 켬→" : " 끔→"; }
+        prevOn = nowOn;
     }
 #endif
     if (fsr) FsrFrame(p, L, on, valid, srF, bw, bh, k);

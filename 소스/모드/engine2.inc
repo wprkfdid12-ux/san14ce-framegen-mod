@@ -706,25 +706,25 @@ static const char *const kFgDlgNames[] = {
     "CTreatPrisonerState", "CStrategyCreditRankupState", "CStrategyEmployTalkState", "CStrategyFirstExplainTalkState",
     "CEventPlaybackState", "CEventNarrationState", "CEventModalState", "CEventResultState", "CPoemEventState"};
 static void FgDialogTick() {   // 계산 줄, 게임 한 바퀴가 끝난 직후 (상태 쌓음을 바꾸는 바로 그 스레드라 겹침 없음)
-    if (!g_exeOk || g_fgWant.load(std::memory_order_relaxed) < 1) return;
+    if (!g_exeOk || g_fgWant.load(std::memory_order_relaxed) < 1) { g_fgDlgHold.store(0, std::memory_order_relaxed); return; }
+    const char *hit = nullptr;
     const uint8_t *mgr = (const uint8_t *)(g_exeBase + kEngMgr);
     uint64_t n = *(const uint64_t *)(mgr + 0x10);
     uint8_t *const *arr = *(uint8_t *const *const *)(mgr + 0x20);
-    if (!n || n > 24 || !arr) return;
-    const char *hit = nullptr;
-    for (uint64_t k = 0; k < 2 && k < n && !hit; k++) {   // 맨 위와 그 아래 한 칸 (창 위에 잠깐 뜨는 작은 상태가 있어도 놓치지 않게)
-        const uint8_t *st = arr[n - 1 - k];
-        if (!st) continue;
-        const char *nm = (const char *)(st + 0x70);
-        if (nm[0] != 'C') continue;
-        for (const char *d : kFgDlgNames) if (!strncmp(nm, d, 39)) { hit = d; break; }
+    if (n && n <= 24 && arr) {
+        for (uint64_t k = 0; k < 2 && k < n && !hit; k++) {   // 맨 위와 그 아래 한 칸 (창 위에 잠깐 뜨는 작은 상태가 있어도 놓치지 않게)
+            const uint8_t *st = arr[n - 1 - k];
+            if (!st) continue;
+            const char *nm = (const char *)(st + 0x70);
+            if (nm[0] != 'C') continue;
+            for (const char *d : kFgDlgNames) if (!strncmp(nm, d, 39)) { hit = d; break; }
+        }
     }
-    if (!hit) return;
-    int64_t now = Qpc();
-    bool was = FgDialogHold();
-    g_fgDlgUntil.store(now + g_qpf.QuadPart * 3 / 10, std::memory_order_relaxed);   // 0.3초 — 대사를 연달아 넘겨도 사이에 켜지지 않게 (닫힌 뒤엔 진짜 프레임이 화면 제한까지 돌아 차이 안 보임)
-    if (!was) {
-        g_fgDlgSeenAt.store(now);
+    int h = g_fgDlgHold.load(std::memory_order_relaxed);
+    if (!hit) { if (h > 0) g_fgDlgHold.store(h - 1, std::memory_order_relaxed); return; }   // 창이 사라지면 2바퀴 뒤 0
+    g_fgDlgHold.store(3, std::memory_order_relaxed);   // 이번 바퀴 + 창이 사라진 뒤 2바퀴
+    if (h == 0) {
+        g_fgDlgSeenAt.store(Qpc());
         static std::atomic<int> logN{0};
         if (logN++ < 20) LOG("대화 창(%s) — 창이 떠 있는 동안 프레임 생성 잠깐 끔", hit);
     }
