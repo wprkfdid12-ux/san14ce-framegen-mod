@@ -42,10 +42,12 @@
 #if !defined(SAN14_RELEASE) || defined(SAN14_PERF)
 #define SAN14_MEASURE 1   // 측정·시험 코드를 넣는 판 (시험판·성능 측정판). 정식판(SAN14_RELEASE 만)에는 하나도 안 넣음
 #endif
-#if defined(SAN14_RELEASE) && defined(SAN14_PERF)
+#if defined(SAN14_RELEASE) && defined(SAN14_WINTEST)
+#define LAYER_VERSION "v1.1.2 시험판 (목록 창 끊김 고침 + 창 자동 시험)"
+#elif defined(SAN14_RELEASE) && defined(SAN14_PERF)
 #define LAYER_VERSION "v1.0.5 + 14단계 성능 측정판 (S14-R43 E10 켬/끔 판정 — 20분 · 순마다 번갈아 · 달·해 고르게)"
 #elif defined(SAN14_RELEASE)
-#define LAYER_VERSION "v1.1.1 (S14 정식판 — FSR 막힘 고침)"
+#define LAYER_VERSION "v1.1.2 (S14 정식판 — 목록 창 끊김 고침)"
 #else
 #define LAYER_VERSION "S13-R5-20261129"
 #endif
@@ -4113,6 +4115,9 @@ static void RunUiTest() {
     else ResLine("설정.txt 없음");
     SaveRes();
 }
+#ifdef SAN14_WINTEST
+#include "wintest.inc"   // v1.1.2 시험판: 목록·명령 창 자동 시험
+#endif
 static DWORD WINAPI TestThread(void *) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     std::string why, lastWhy;
@@ -4274,6 +4279,9 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID reserved) {
         g_vehHandle = AddVectoredExceptionHandler(1, CrashVeh);
         { HANDLE th = CreateThread(nullptr, 0, WatchThread, nullptr, 0, nullptr); if (th) CloseHandle(th); }   // v1.0.3: 감시
         PfInit();   // 14단계: 성능측정.txt / 성능시험.txt 가 있을 때만
+#ifdef SAN14_WINTEST
+        WtInit();   // v1.1.2 시험판: 창시험.txt 가 있을 때만
+#endif
         EngInit();  // 14단계: 엔진 성능 향상 (잠금 회전 대기 등 — 설정 탭 항목)
         {
             std::wstring d = g_gameDir + L"SAN14_DLSS\\";

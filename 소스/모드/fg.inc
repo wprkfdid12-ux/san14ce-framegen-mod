@@ -192,6 +192,11 @@ static void PfBeforeLoop();
 static std::atomic<int> g_fgDlgHold{0};          // 남은 바퀴 수 (0 이면 켜도 됨)
 static std::atomic<int64_t> g_fgDlgSeenAt{0};    // 처음 대화 창을 본 시각 (끄기까지 걸린 시간 재기용, 측정판)
 static void FgDialogTick();                      // engine2.inc
+#ifdef SAN14_WINTEST
+static void WtLoopTick();                        // wintest.inc (v1.1.2 시험판만)
+#else
+static inline void WtLoopTick() {}
+#endif
 static inline bool FgDialogHold() { return g_fgDlgHold.load(std::memory_order_relaxed) > 0; }
 static void EngSliceFrame();   // R27: 순 처리 동안만 몫 줄이기 (engine.inc)
 static void PfMapCount(ID3D11Resource *r, D3D11_MAP t);
@@ -399,10 +404,12 @@ static int64_t Hk_Loop(int64_t a, int64_t b, int64_t c, int64_t d) {
         g_pfLoopT0.store(0, std::memory_order_relaxed);
         PfLoopDone(t0, t1);
         FgDialogTick();
+        WtLoopTick();
         return r;
     }
     int64_t r = o_Loop(a, b, c, d);
     FgDialogTick();
+    WtLoopTick();
     return r;
 }
 static void InstallLoopHook() {

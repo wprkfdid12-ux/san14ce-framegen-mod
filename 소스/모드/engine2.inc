@@ -698,34 +698,76 @@ static std::string Eng2Report() {
     return r;
 }
 
-// ---------------- 대화 창 동안 프레임 생성 잠깐 끔 (2026-12-05) — fg.inc FgDialogHold 가 씀
+// ---------------- 대화 창·목록 창 동안 프레임 생성 잠깐 끔 (2026-12-05 대화 창, v1.1.2 2026-12-11 목록·명령 창) — fg.inc FgDialogHold 가 씀
 //  게임 자신도 '대화 창이 떠 있나'를 이 이름들로 봄: FUN_140499b80 → FUN_140572490(상태 관리자, 이름) = 상태 +0x70 이름 비교
 //  (CCmnYesNoState · CWaitState · CCmnNarrationState · CCmnPersonSerifState). 여기에 포로 처우·승진·등용 대화·사건 창을 더함. CWaitState(기다림)는 뺌.
 static const char *const kFgDlgNames[] = {
     "CCmnPersonSerifState", "CCmnNarrationState", "CCmnYesNoState", "CCmnYesNoCustomState", "CCmnYesNoWaitState",
     "CTreatPrisonerState", "CStrategyCreditRankupState", "CStrategyEmployTalkState", "CStrategyFirstExplainTalkState",
     "CEventPlaybackState", "CEventNarrationState", "CEventModalState", "CEventResultState", "CPoemEventState"};
+//  v1.1.2 (제보 12.11 '등용창·무장 일람 창이 뜰 때 원본보다 끊김'): 지도를 뒤에 흐리게 깔고 뜨는 목록·명령 창.
+//  프레임 생성이 켜져 있으면 창(글자·창 층)은 진짜 프레임에서만 움직이고 진짜 프레임 상한도 절반 → 창이 뜨는 움직임이 원본보다 거칢.
+//  엔비디아 안내도 '화면 대부분을 덮는 메뉴·반투명 창에선 프레임 생성을 끄라'고 함. 그래서 이 창이 맨 위에 있는 동안 끔.
+//  · CDataSelectState<Data>: 무장 일람 등 모든 목록 창(CDataSelectDlgBase<T> 36가지)이 쓰는 상태 — 기드라 FUN_140244f20 가 이 이름으로 쌓음
+//  · 명령 창: HUD 값 → 상태 표(대도서관 ui_native 4.x, FUN_140451550). 지도에서 고르는 단계(출정·계략·군단 신설의 도시 고르기·이동 등)는 넣지 않음
+//    — 그 단계는 지도가 움직여 프레임 생성이 이득이고, 창 상태 위에 지도 고르기 상태가 쌓이므로 '맨 위'만 봄(대화 창은 위 2칸)
+//  · 환경설정(CConfigDlgState)은 뺌 — 프레임 생성 설정을 바꾸며 화면 수치를 보는 곳이라 꺼지면 헷갈림
+static const char *const kFgWinNames[] = {
+    "CDataSelectState<Data>", "CPersonSelectState",
+    "CInfoMenuState", "CInfoDlgState", "CInfoBelongingsState", "CInfoDestinyState", "CHistoryLogState", "CChronologyState",
+    "CEventLogState", "CTodoState", "CHelpCommandState", "CSaveLoadState", "CSaveState", "CInputStringState",
+    "CStrategyGovernmentState", "CSelectGovernmentSlotState", "CStrategyPostState", "CStrategyDoctrinePanelState",
+    "CStrategyEditDistrictState", "CStrategyNewDistrictSetupState", "CStrategyPersonGroupEditState",
+    "CStrategySearchState", "CStrategyEmployState", "CStrategyHireState", "CStrategyItemState", "CStrategyRewardState",
+    "CStrategyBanishState", "CStrategyLearnState", "CStrategyMediationState", "CStrategyCreditGiveState",
+    "CStrategyDiplomacyState", "CTreatDiplomacyState", "CStrategyTradeState", "CProposalAdoptState", "CEventCommandState",
+    "CStrategyAdviceState", "CStrategyUnitMakeState", "CStrategyTransportState", "CStrategyMerchantState", "CMerchantState",
+    "CEditInGameMenuState", "CEditInGameSingleEditState", "CEditInGameForceEditState", "CEditInGameForceDiplomacyState",
+    "CEditInGameForceDoctrinePointState", "CEditInGameCityEditState", "CEditInGameCityResourceState", "CEditInGameAreaEditState",
+    "CEditInGameAreaDevelopmentState", "CItemEditInGameState"};
+static std::atomic<bool> g_fgWinOn{true};      // 목록 창 끄기 (자동 시험이 예전 방식과 번갈아 비교할 때만 끔)
+static std::atomic<int> g_fgHoldKind{0};       // 지금 끈 까닭: 1 대화 창, 2 목록·명령 창 (기록용)
+static const char *g_fgHoldName = nullptr;     // 그 상태 이름 (기록용, 게임 한 바퀴 스레드만 씀)
 static void FgDialogTick() {   // 계산 줄, 게임 한 바퀴가 끝난 직후 (상태 쌓음을 바꾸는 바로 그 스레드라 겹침 없음)
     if (!g_exeOk || g_fgWant.load(std::memory_order_relaxed) < 1) { g_fgDlgHold.store(0, std::memory_order_relaxed); return; }
     const char *hit = nullptr;
+    int kind = 0;
     const uint8_t *mgr = (const uint8_t *)(g_exeBase + kEngMgr);
     uint64_t n = *(const uint64_t *)(mgr + 0x10);
     uint8_t *const *arr = *(uint8_t *const *const *)(mgr + 0x20);
     if (n && n <= 24 && arr) {
-        for (uint64_t k = 0; k < 2 && k < n && !hit; k++) {   // 맨 위와 그 아래 한 칸 (창 위에 잠깐 뜨는 작은 상태가 있어도 놓치지 않게)
+        for (uint64_t k = 0; k < 2 && k < n && !hit; k++) {   // 대화 창: 맨 위와 그 아래 한 칸 (창 위에 잠깐 뜨는 작은 상태가 있어도 놓치지 않게)
             const uint8_t *st = arr[n - 1 - k];
             if (!st) continue;
             const char *nm = (const char *)(st + 0x70);
             if (nm[0] != 'C') continue;
-            for (const char *d : kFgDlgNames) if (!strncmp(nm, d, 39)) { hit = d; break; }
+            for (const char *d : kFgDlgNames) if (!strncmp(nm, d, 39)) { hit = d; kind = 1; break; }
+        }
+        if (!hit && g_fgWinOn.load(std::memory_order_relaxed)) {   // 목록·명령 창: 맨 위만 (CWaitState 기다림은 건너뛰고 그 아래)
+            for (uint64_t k = 0; k < 2 && k < n; k++) {
+                const uint8_t *st = arr[n - 1 - k];
+                if (!st) break;
+                const char *nm = (const char *)(st + 0x70);
+                if (!strncmp(nm, "CWaitState", 39)) continue;
+                if (nm[0] == 'C') for (const char *d : kFgWinNames) if (!strncmp(nm, d, 39)) { hit = d; kind = 2; break; }
+                break;
+            }
         }
     }
     int h = g_fgDlgHold.load(std::memory_order_relaxed);
-    if (!hit) { if (h > 0) g_fgDlgHold.store(h - 1, std::memory_order_relaxed); return; }   // 창이 사라지면 2바퀴 뒤 0
-    g_fgDlgHold.store(3, std::memory_order_relaxed);   // 이번 바퀴 + 창이 사라진 뒤 2바퀴
+    static int64_t s_lastHit = 0;
+    int64_t now = Qpc();
+    if (!hit) {   // 창이 사라진 뒤 0.15초 + 2바퀴 지나면 0 — 창이 바뀌는 사이(창 → 기다림 → 다음 창)에 켰다 껐다 하지 않게
+        if (h > 0 && TicksMs(now - s_lastHit) >= 150.0) g_fgDlgHold.store(h - 1, std::memory_order_relaxed);
+        return;
+    }
+    s_lastHit = now;
+    g_fgDlgHold.store(3, std::memory_order_relaxed);
+    g_fgHoldKind.store(kind, std::memory_order_relaxed);
+    g_fgHoldName = hit;
     if (h == 0) {
-        g_fgDlgSeenAt.store(Qpc());
+        g_fgDlgSeenAt.store(now);
         static std::atomic<int> logN{0};
-        if (logN++ < 20) LOG("대화 창(%s) — 창이 떠 있는 동안 프레임 생성 잠깐 끔", hit);
+        if (logN++ < 40) LOG("%s(%s) — 창이 떠 있는 동안 프레임 생성 잠깐 끔", kind == 1 ? "대화 창" : "목록·명령 창", hit);
     }
 }
